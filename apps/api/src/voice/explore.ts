@@ -6,7 +6,7 @@ import { capReply, stripReasoning } from "./filters.js";
 import { parseCapture } from "./brain.js";
 import { classifyAction, prefilter, honestyGuard, INTENT_MIN_CONFIDENCE, type Classified, type TopicReq } from "./intent.js";
 import { ensureTopicSkillTables } from "../topic-skills.js";
-import { detectTutorToggle, linkedSkills, skillFacts, tutorSystem, finishTutor, stripCode, TUTOR_MODEL, TUTOR_NUM_CTX, TUTOR_NUM_PREDICT, type TutorState, type TutorFact } from "./tutor.js";
+import { detectTutorToggle, linkedSkills, skillFacts, tutorSystem, finishTutor, stripFooters, stripCode, TUTOR_MODEL, TUTOR_NUM_CTX, TUTOR_NUM_PREDICT, type TutorState, type TutorFact } from "./tutor.js";
 import { createConversationStore, loadIdeaVectors, ensureIdeaEmbeddings, IDLE_MS, type ConversationStore, type Session, type Turn } from "../conversations.js";
 import { cosine, fromBlob } from "../research.js";
 
@@ -351,7 +351,7 @@ export function createExplorer(d: ExplorerDeps) {
       const [qv] = await d.embed([stripCode(text).slice(0, 1500) || text.slice(0, 1500)]); const fv = await cachedEmbed(all.map(f => f.text), factVecCache);
       facts = all.map((f, i) => ({ ...f, sim: cosine(qv!, fv[i]!) })).filter(f => f.sim >= FACT_MIN_SIM).sort((a, b) => b.sim! - a.sim!).slice(0, 6).map((f, i) => ({ ...f, tag: `F${i + 1}` }));
     }
-    const hist = store.turns(sessionId).slice(-9, -1).filter(x => x.role !== "note").map(x => ({ role: x.role as "user" | "assistant", content: x.text.slice(0, 3000) }));
+    const hist = store.turns(sessionId).slice(-9, -1).filter(x => x.role !== "note").map(x => ({ role: x.role as "user" | "assistant", content: stripFooters(x.text).slice(0, 3000) }));
     const raw = await d.llm([{ role: "system", content: tutorSystem(t.stack, facts, s.idea_id ? ideaTitle(s.idea_id) : null) }, ...hist, { role: "user", content: text }],
       { model: TUTOR_MODEL, numCtx: TUTOR_NUM_CTX, numPredict: TUTOR_NUM_PREDICT, temperature: 0.2 });
     const f = finishTutor(raw, facts, NOT_DONE_HINT); if (f.removed.length) log("honesty guard removed", JSON.stringify(f.removed));

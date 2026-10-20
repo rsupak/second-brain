@@ -89,5 +89,6 @@ db.prepare(`INSERT INTO conversation_turns (id, session_id, role, text, channel,
 seen.length = 0; await ex.recap(ideaId);
 check("recap prompt: a recent code turn is replaced by [code snippet]", seen.some(s => s.includes("[code snippet]")) && !seen.some(s => s.includes("await load()")), seen[0]?.slice(-300));
 
+check("no duplicated footers in any tutor reply", transcript.filter(t => t.startsWith("Bailey:")).every(t => (t.match(/General knowledge: this answer|From your skills:/g) ?? []).length <= 1), transcript.filter(t => (t.match(/General knowledge: this answer|From your skills:/g) ?? []).length > 1).map(t => t.slice(0, 80)));
 console.log(`\nMODEL ${TUTOR_MODEL}\nLATENCY_MS ${JSON.stringify(lat)}\nTRANSCRIPT\n  ` + transcript.map(t => t.replace(/\n/g, "\n    ")).join("\n  "));
 console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);

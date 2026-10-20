@@ -67,8 +67,10 @@ export function stripCode(text: string): string {
 }
 
 /** Post-processing: strip leaked reasoning, keep only valid citations, honesty guard on prose only, label general knowledge, add sources. */
+/** Removes our own source/general-knowledge footers (from history, or echoed by the model). */
+export const stripFooters = (t: string) => t.replace(/\n*\(General knowledge: this answer goes beyond[^)]*\)\s*/g, "\n").replace(/\n*From your skills: [^\n]*/g, "").trim();
 export function finishTutor(raw: string, facts: TutorFact[], notDoneHint: string) {
-  let text = stripReasoning(raw) || raw;
+  let text = stripFooters(stripReasoning(raw) || raw);
   // qwen3 sometimes reasons in plain text before answering: drop leading thinking-aloud paragraphs.
   const paras = text.split(/\n{2,}/); let k = 0;
   while (k < paras.length - 1 && !/```/.test(paras[k]!) && /^\s*(okay|ok|alright|hmm|wait|so,|let me|let's see|first,? i|i need to|looking at|the user|but wait|now,? (?:i|let))/i.test(paras[k]!)) k++;
