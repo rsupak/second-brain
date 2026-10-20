@@ -288,7 +288,8 @@ function chatView(sessionId) {
     if (r.body.continuedFrom) { sid = r.body.sessionId; status.textContent = "The previous chat was closed, so this continues in a new session."; }
     await refresh();
     if (r.body.action?.type === "idea_draft") actions.append(ideaDraftCard(r.body.action.draft));
-    if (r.body.action?.type === "skill_draft") actions.append(skillDraftCard(r.body.action.proposal));
+    if (Array.isArray(r.body.actions) && r.body.actions.length) r.body.actions.forEach(a => a.type === "skill_draft" && actions.append(skillDraftCard(a.proposal))); // one card per topic
+    else if (r.body.action?.type === "skill_draft") actions.append(skillDraftCard(r.body.action.proposal));
   } }, "Send");
   const close = el("button", { class: "secondary", onclick: async () => { const r = await api(`/chat/sessions/${encodeURIComponent(sid)}/close`, JSON_POST({})); status.textContent = r.ok ? (r.body.summaryQueued ? "Closed. A summary is being written for the AIPI recap." : "Closed.") : `Close failed (HTTP ${r.status})`; refresh(); } }, "Close chat");
   wrap.append(head, log, actions, input, el("div", {}, send, " ", close, " ", attachBox), status);

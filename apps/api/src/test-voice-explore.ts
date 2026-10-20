@@ -68,7 +68,7 @@ const MODEL = process.env.VOICE_MODEL ?? "gemma4:e4b-it-qat";
 let clock = Date.now(); const skillCalls: string[] = []; const ideaCalls: Array<{ t: string; c: string }> = []; const topicCalls: Array<{ t: string; sd: string }> = [];
 const ex = createExplorer({
   db, model: MODEL, embed: xs => embedTexts(xs),
-  llm: (m, o) => generateResponse(m, { model: MODEL, think: false, temperature: o?.temperature ?? 0.3, numPredict: o?.numPredict ?? 150, numCtx: 4096, timeoutMs: 90_000 }),
+  llm: (m, o) => generateResponse(m, { model: MODEL, think: false, temperature: o?.temperature ?? 0.3, numPredict: o?.numPredict ?? 150, numCtx: 4096, ...(o?.format ? { format: o.format } : {}), timeoutMs: 90_000 }),
   captureIdea: async c => ({ id: "fake", title: c }), createSkill: async id => { skillCalls.push(id); return { status: 202, body: { skillId: "x" } }; },
   createIdea: async (t, c) => { ideaCalls.push({ t, c }); return { id: byTitle("Adaptive Streak Recovery"), title: t }; },
   createTopicSkill: async (t, sd) => { topicCalls.push({ t, sd }); return { status: 202, body: { skillId: "topic-x" } }; },

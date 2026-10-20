@@ -134,7 +134,7 @@ brainDb.pragma("journal_mode = WAL"); brainDb.pragma("busy_timeout = 5000"); bra
 const explorer = createExplorer({
   db: brainDb, model: VOICE_MODEL, log,
   embed: async xs => (await import("../ai.js")).embedTexts(xs),
-  llm: async (m, o) => (await import("../ai.js")).generateResponse(m, { model: VOICE_MODEL, think: false, temperature: o?.temperature ?? 0.3, numPredict: o?.numPredict ?? 150, numCtx: 4096, timeoutMs: 60_000 }),
+  llm: async (m, o) => (await import("../ai.js")).generateResponse(m, { model: VOICE_MODEL, think: false, temperature: o?.temperature ?? 0.3, numPredict: o?.numPredict ?? 150, numCtx: 4096, ...(o?.format ? { format: o.format } : {}), timeoutMs: 60_000 }),
   captureIdea, createSkill, createIdea: postIdea, createTopicSkill, generalAnswer: answer
 });
 // Idle sessions (>10 min, CONVERSATION_IDLE_MS) are closed and summarized even if the device stays quiet.

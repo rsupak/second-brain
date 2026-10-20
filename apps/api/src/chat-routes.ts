@@ -27,7 +27,7 @@ export async function chatRoutes(app: FastifyInstance, opts: { db: Database.Data
   const ex = createExplorer({
     db, model: CHAT_MODEL, log: (...a) => app.log.info(a.map(String).join(" ")),
     embed: async xs => (await import("./ai.js")).embedTexts(xs),
-    llm: async (m, o) => (await import("./ai.js")).generateResponse(m, { model: CHAT_MODEL, think: false, temperature: o?.temperature ?? 0.3, numPredict: o?.numPredict ?? 450, numCtx: 4096, timeoutMs: 120_000 }),
+    llm: async (m, o) => (await import("./ai.js")).generateResponse(m, { model: CHAT_MODEL, think: false, temperature: o?.temperature ?? 0.3, numPredict: o?.numPredict ?? 450, numCtx: 4096, ...(o?.format ? { format: o.format } : {}), timeoutMs: 120_000 }),
     captureIdea: async c => opts.createIdea(c.split(/\s+/).slice(0, 10).join(" "), c),
     createIdea: opts.createIdea,
     createSkill: async id => skillResult(() => skills.create(id)),
@@ -66,7 +66,7 @@ export async function chatRoutes(app: FastifyInstance, opts: { db: Database.Data
     const before = store.turns(s.id).length;
     try {
       const r = await ex.webMessage(s.id, b.data.text);
-      return { sessionId: s.id, ...(continuedFrom ? { continuedFrom } : {}), messages: msgs(s.id).slice(before), action: r.action ?? null, used: r.used ?? [], timings: r.timings };
+      return { sessionId: s.id, ...(continuedFrom ? { continuedFrom } : {}), messages: msgs(s.id).slice(before), action: r.action ?? null, actions: r.actions ?? (r.action ? [r.action] : []), intent: r.intent ? { intent: r.intent.intent, topics: r.intent.topics, confidence: r.intent.confidence, via: r.intent.via } : null, used: r.used ?? [], timings: r.timings };
     } catch (e) { request.log.error(e); return reply.code(503).send({ error: "AI response unavailable", sessionId: s.id }); }
   });
   app.post("/chat/sessions/:id/close", async (request, reply) => {

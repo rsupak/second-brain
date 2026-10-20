@@ -4,6 +4,7 @@ import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { capReply, stripReasoning } from "./filters.js";
 import { parseCapture } from "./brain.js";
+import { classifyAction, prefilter, honestyGuard, INTENT_MIN_CONFIDENCE, type Classified, type TopicReq } from "./intent.js";
 import { createConversationStore, loadIdeaVectors, IDLE_MS, type ConversationStore, type Session, type Turn } from "../conversations.js";
 import { cosine, fromBlob } from "../research.js";
 
@@ -116,7 +117,7 @@ export function groundSummary(summary: string, source: string, minOverlap = 0.5)
 }
 
 // ---------- Explorer ----------
-export type LLM = (messages: Array<{ role: "system" | "user" | "assistant"; content: string }>, opts?: { numPredict?: number; temperature?: number }) => Promise<string>;
+export type LLM = (messages: Array<{ role: "system" | "user" | "assistant"; content: string }>, opts?: { numPredict?: number; temperature?: number; format?: "json" }) => Promise<string>;
 export type ExplorerDeps = {
   db: Database.Database; embed: (xs: string[]) => Promise<number[][]>; llm: LLM; model: string;
   captureIdea: (content: string) => Promise<{ id: string; title: string }>;
@@ -129,7 +130,7 @@ export type ExplorerDeps = {
   now?: () => number; log?: (...a: unknown[]) => void; idleMs?: number;
 };
 type Pending = { kind: "confirm" | "choose"; candidates: Array<{ id: string; title: string }> }
-  | { kind: "save_idea"; draft: IdeaDraft } | { kind: "save_skill"; proposal: SkillProposal };
+  | { kind: "save_idea"; draft: IdeaDraft } | { kind: "save_skill"; proposal: SkillProposal; proposals?: SkillProposal[] };
 export type IdeaDraft = { title: string; content: string };
 export type SkillProposal = { mode: "idea" | "topic"; topic: string; seed: string; ideaId: string | null; ideaTitle: string | null; fit: number | null };
 export const SKILL_FIT = Number(process.env.SKILL_FIT_MIN_SIM ?? 0.6);
@@ -262,35 +263,95 @@ export function createExplorer(d: ExplorerDeps) {
   const skillReply = (r: { status: number; body: any }, p: SkillProposal) => r.status === 202 ? `Okay, I queued a deep dive on ${p.mode === "idea" ? p.ideaTitle : p.topic}. It takes about five minutes.`
     : r.status === 409 ? (r.body?.activeJobId ? "A deep dive on that is already running." : "That's already a skill. You can refresh it from the dashboard.") : "Sorry, I couldn't queue the deep dive.";
 
+  /** One proposal per named topic. Topics that don't fit the open idea (similarity rule) become topic skills;
+   *  the user's purpose note is written into the seed text, which the deep dive uses as its focus. */
+  async function topicProposals(sessionId: string, topics: TopicReq[]): Promise<SkillProposal[]> {
+    const s = store.getSession(sessionId);
+    const ideaRow = s?.idea_id ? d.db.prepare(`SELECT id, title FROM ideas WHERE id = ?`).get(s.idea_id) as { id: string; title: string } : undefined;
+    const iv = ideaRow ? loadIdeaVectors(d.db).get(ideaRow.id) : undefined;
+    const vecs = iv ? await d.embed(topics.map(t => `${t.name}\n${t.note ?? ""}`)) : [];
+    return topics.map((t, i) => {
+      const fit = iv ? Number(cosine(vecs[i]!, iv).toFixed(3)) : null;
+      const useIdea = !!ideaRow && fit !== null && fit >= SKILL_FIT;
+      const seed = `${t.name}.` + (t.note ? ` Focus: ${t.note.replace(/[.\s]+$/, "")}.` : "") + (ideaRow ? ` Context: Richard is considering it for his idea "${ideaRow.title}".` : "");
+      return { mode: useIdea ? "idea" : "topic", topic: t.name, seed, ideaId: useIdea ? ideaRow!.id : null, ideaTitle: useIdea ? ideaRow!.title : null, fit } as SkillProposal;
+    });
+  }
+  /** Real state for "are you adding X?": skills by title, drafts offered in this session, links. */
+  function actionStatus(sessionId: string, topics: TopicReq[]): string {
+    const s = store.getSession(sessionId); const offered: SkillProposal[] = (s?.state ? JSON.parse(s.state).offered : null) ?? [];
+    const names = topics.length ? topics.map(t => t.name) : offered.map(o => o.topic);
+    if (!names.length) {
+      const links = store.links(sessionId).filter(l => l.kind !== "attached_idea");
+      return links.length ? `In this conversation I've queued or created ${links.length} item(s): ${links.map(l => l.kind.replace(/_/g, " ")).join(", ")}.` : "I haven't added or saved anything in this conversation. Say, for example, “add Flutter as a skill” and I'll draft it for you to confirm.";
+    }
+    const findSkill = d.db.prepare(`SELECT s.title, s.status FROM skills s WHERE lower(s.title) = lower(?) OR lower(s.title) LIKE '%' || lower(?) || '%' LIMIT 1`);
+    return names.map(n => {
+      const sk = findSkill.get(n, n) as { title: string; status: string } | undefined;
+      if (sk) return `${n}: yes, the skill "${sk.title}" exists (${sk.status === "ready" ? "ready" : sk.status === "failed" ? "its deep dive failed" : "deep dive " + sk.status}).`;
+      if (offered.some(o => o.topic.toLowerCase() === n.toLowerCase())) return `${n}: not yet. There's a draft waiting for you to confirm.`;
+      return `${n}: no, I haven't added it. Say “add ${n} as a skill” and I'll draft it for you to confirm.`;
+    }).join("\n");
+  }
+  /** Exact phrases first, then the contextual classifier (only when the prefilter matches). */
+  async function detectAction(sessionId: string | null, text: string, exact: Intent): Promise<Classified> {
+    if (exact.kind === "make_idea") return { intent: "make_idea", topics: [], confidence: 1, clarify: null, via: "regex" };
+    if (exact.kind === "skill") return { intent: "add_skill", topics: [], confidence: 1, clarify: null, via: "regex" };
+    if (exact.kind !== "question" || !prefilter(text)) return { intent: "none", topics: [], confidence: 1, clarify: null, via: "prefilter-miss" };
+    const s = sessionId ? store.getSession(sessionId) : undefined;
+    const c = await classifyAction(text, { recent: sessionId ? store.turns(sessionId).slice(-7) : [], ideaTitle: s?.idea_id ? ideaTitle(s.idea_id) : null }, d.llm);
+    log("intent", JSON.stringify({ text: text.slice(0, 120), ...c }));
+    return c;
+  }
+  const NOT_DONE_HINT = "I haven't added, saved or queued anything. To create skills, say “add <topic> as a skill” (you can name several), then confirm the draft.";
+  const honestyFacts = (sessionId: string) => {
+    const links = store.links(sessionId).filter(l => l.kind !== "attached_idea");
+    return "\n\nACTION FACTS (true state; never contradict): no idea, skill, deep dive or note was created in this turn. You cannot add, save, store, queue or remember anything yourself; " +
+      "Richard creates skills by saying “add <topic> as a skill” and confirming the draft. " + (links.length ? `Earlier in this conversation these were created: ${links.map(l => l.kind.replace(/_/g, " ")).join(", ")}.` : "Nothing has been created in this conversation.");
+  };
+
   /** Web chat turn. Keyword actions return a draft for the UI to confirm; nothing is created here. */
-  async function webMessage(sessionId: string, text: string): Promise<{ reply: string; action?: { type: "idea_draft"; draft: IdeaDraft } | { type: "skill_draft"; proposal: SkillProposal }; used?: string[]; timings: Record<string, number> }> {
+  async function webMessage(sessionId: string, text: string): Promise<{ reply: string; action?: { type: "idea_draft"; draft: IdeaDraft } | { type: "skill_draft"; proposal: SkillProposal }; actions?: Array<{ type: "skill_draft"; proposal: SkillProposal }>; used?: string[]; intent?: Classified; guarded?: string[]; timings: Record<string, number> }> {
     const t0 = now(); const timings: Record<string, number> = {};
     const s = store.getSession(sessionId)!; const intent = parseIntent(text);
+    const t9 = now(); const act = await detectAction(sessionId, text, intent); timings.intent = now() - t9;
     store.addTurn(sessionId, "user", text, "web");
     const done = (reply: string, extra: object = {}) => { store.addTurn(sessionId, "assistant", reply, "web"); timings.total = now() - t0; return { reply, timings, ...extra }; };
-    if (intent.kind === "make_idea") {
+    if (act.intent !== "none" && act.confidence < INTENT_MIN_CONFIDENCE)
+      return done(act.clarify ?? (act.intent === "add_skill" ? `Do you want me to draft ${act.topics.length ? act.topics.map(t => t.name).join(" and ") : "this"} as a skill? Say “add ${act.topics[0]?.name ?? "this"} as a skill” to confirm.` : "Do you want me to save this as an idea? Say “make this an idea”."), { intent: act });
+    if (act.intent === "status") return done(actionStatus(sessionId, act.topics), { intent: act });
+    if (act.intent === "add_skill" && act.topics.length) {
+      const props = await topicProposals(sessionId, act.topics);
+      store.setState(sessionId, { offered: props });
+      const lines = props.map(p => p.mode === "idea" ? `• ${p.topic}: deep dive on this idea (${p.ideaTitle})` : `• ${p.topic}: new topic skill${/Focus:/.test(p.seed) ? " (" + p.seed.match(/Focus: ([^.]+)/)![1] + ")" : ""}`);
+      return done(`I've drafted ${props.length === 1 ? "a skill" : props.length + " skills"}. Nothing is queued until you confirm each one:\n${lines.join("\n")}`,
+        { action: { type: "skill_draft", proposal: props[0] }, actions: props.map(p => ({ type: "skill_draft", proposal: p })), intent: act });
+    }
+    if (act.intent === "make_idea") {
       const dft = await draftIdea(sessionId);
       return dft ? done(`Here's a draft idea. Edit it if you like, then confirm.\n\n${dft.title}\n${dft.content}`, { action: { type: "idea_draft", draft: dft } })
         : done("There isn't enough in this conversation yet to turn into an idea.");
     }
-    if (intent.kind === "skill") {
-      const p = await proposeSkill(sessionId);
+    if (act.intent === "add_skill") {
+      const p = await proposeSkill(sessionId); if (p) store.setState(sessionId, { offered: [p] });
       return p ? done(p.mode === "idea" ? `I can start a deep dive on this idea: ${p.ideaTitle}. Confirm to queue it.` : `I can start a deep dive on the topic "${p.topic}". Confirm to queue it.`, { action: { type: "skill_draft", proposal: p } })
         : done("There isn't enough in this conversation yet to pick a topic.");
     }
     if (s.idea_id) {
       const t1 = now(); const ctx = await loadContext(s.idea_id, text, 6); timings.context = now() - t1;
       const p = buildContext(ctx, text, "web"); const t2 = now();
-      const raw = await d.llm([{ role: "system", content: p.system }, { role: "user", content: p.user }], { numPredict: 450, temperature: 0.3 });
+      const raw = await d.llm([{ role: "system", content: p.system + honestyFacts(sessionId) }, { role: "user", content: p.user }], { numPredict: 450, temperature: 0.3 });
       timings.llm = now() - t2;
       const g = finishGrounded(stripReasoning(raw) || raw, ctx.facts, { cap: false });
-      return done(g.text.slice(0, 2500) || "Sorry, I don't have an answer for that.", { used: g.used });
+      const h = honestyGuard(g.text, false, NOT_DONE_HINT); if (h.removed.length) log("honesty guard removed", JSON.stringify(h.removed));
+      return done(h.text.slice(0, 2500) || "Sorry, I don't have an answer for that.", { used: g.used, intent: act, guarded: h.removed });
     }
     const hist = store.turns(sessionId).slice(-12, -1).filter(t => t.role !== "note").map(t => ({ role: t.role as "user" | "assistant", content: t.text }));
     const t2 = now();
-    const raw = await d.llm([{ role: "system", content: "You are Bailey, Richard's local assistant, in a text chat. Answer helpfully in plain text, at most three short paragraphs, no markdown. If you don't know, say so." }, ...hist, { role: "user", content: text }], { numPredict: 450, temperature: 0.4 });
+    const raw = await d.llm([{ role: "system", content: "You are Bailey, Richard's local assistant, in a text chat. Answer helpfully in plain text, at most three short paragraphs, no markdown. If you don't know, say so." + honestyFacts(sessionId) }, ...hist, { role: "user", content: text }], { numPredict: 450, temperature: 0.4 });
     timings.llm = now() - t2;
-    return done((stripReasoning(raw) || raw).replace(/[*#`]+/g, "").trim().slice(0, 2500));
+    const h = honestyGuard((stripReasoning(raw) || raw).replace(/[*#`]+/g, "").trim(), false, NOT_DONE_HINT); if (h.removed.length) log("honesty guard removed", JSON.stringify(h.removed));
+    return done(h.text.slice(0, 2500), { intent: act, guarded: h.removed });
   }
   function closeSession(sessionId: string, reason = "user") { const s = store.getSession(sessionId); if (s && !s.ended_at) { endSession(s, reason); return true; } return false; }
 
@@ -327,8 +388,12 @@ export function createExplorer(d: ExplorerDeps) {
           try { const r = await confirmIdea(sess.id, pending.draft); return record(sess, { reply: capReply(`Saved. ${r.title} is in your idea queue.`), emotion: "happy", intent: "make_idea" }); }
           catch (e) { log("make idea failed", e); return record(sess, { reply: "Sorry, I couldn't save that idea.", emotion: "sad", intent: "make_idea" }); }
         }
-        const r = await confirmSkill(sess.id, pending.proposal).catch(e => ({ status: 0, body: { error: String(e) } }));
-        return record(sess, { reply: capReply(skillReply(r, pending.proposal)), emotion: r.status === 202 ? "happy" : "neutral", intent: "skill" });
+        const props = pending.proposals?.length ? pending.proposals : [pending.proposal];
+        const results = [];
+        for (const pr of props) results.push({ pr, r: await confirmSkill(sess.id, pr).catch(e => ({ status: 0, body: { error: String(e) } })) });
+        if (results.length === 1) return record(sess, { reply: capReply(skillReply(results[0]!.r, results[0]!.pr)), emotion: results[0]!.r.status === 202 ? "happy" : "neutral", intent: "skill" });
+        const ok = results.filter(x => x.r.status === 202).map(x => x.pr.topic), bad = results.filter(x => x.r.status !== 202).map(x => x.pr.topic);
+        return record(sess, { reply: capReply((ok.length ? `Okay, I queued deep dives on ${ok.join(" and ")}.` : "") + (bad.length ? ` I couldn't queue ${bad.join(" and ")}; it may already be a skill.` : "")).trim(), emotion: ok.length ? "happy" : "neutral", intent: "skill" });
       }
       if (intent.kind === "no") { store.setState(sess.id, null); return record(sess, { reply: "Okay, I won't save it.", emotion: "neutral", intent: pending.kind === "save_idea" ? "make_idea" : "skill" }); }
       store.setState(sess.id, null); // anything else cancels the question
@@ -373,6 +438,21 @@ export function createExplorer(d: ExplorerDeps) {
       const r = record(sess, { reply: title ? capReply(`Okay, closing ${title}. I'll remember where we left off.`) : "Okay.", emotion: "neutral", intent: "close" });
       endSession(store.getSession(sess.id)!, "user"); return r;
     }
+    if (intent.kind === "question" && prefilter(text)) {
+      const act = await detectAction(sess?.id ?? null, text, intent);
+      if (act.intent !== "none" && act.confidence < INTENT_MIN_CONFIDENCE) return record(sess, { reply: capReply(act.clarify ?? "Do you want me to save that? Say: add it as a skill, or: make this an idea."), emotion: "neutral", intent: "clarify" });
+      if (act.intent === "status") return record(sess, { reply: capReply(sess ? actionStatus(sess.id, act.topics).replace(/\n/g, " ") : "I haven't added anything yet."), emotion: "neutral", intent: "status" });
+      if (act.intent === "make_idea") intent = { kind: "make_idea" };
+      else if (act.intent === "add_skill" && !act.topics.length) intent = { kind: "skill" };
+      else if (act.intent === "add_skill") {
+        if (!sess) sess = store.startSession({ channel: "voice", deviceId });
+        store.addTurn(sess.id, "user", text, "voice");
+        const props = await topicProposals(sess.id, act.topics);
+        store.setState(sess.id, { pending: { kind: "save_skill", proposal: props[0]!, proposals: props }, offered: props });
+        const reply = capReply(`Start ${props.length === 1 ? "a deep dive" : "deep dives"} on ${props.map(p => p.topic).join(" and ")}?`); store.addTurn(sess.id, "assistant", reply, "voice");
+        timings.total = now() - t0; return { reply, emotion: "neutral", intent: "skill", sessionId: sess.id, ideaId: sess.idea_id, timings };
+      }
+    }
     if (intent.kind === "make_idea" || intent.kind === "skill") {
       if (!sess) return { reply: "There's nothing to save yet. Tell me about it first.", emotion: "neutral", intent: intent.kind, timings };
       store.addTurn(sess.id, "user", text, "voice");
@@ -392,7 +472,7 @@ export function createExplorer(d: ExplorerDeps) {
     if (!active) {
       if (intent.kind === "note" || intent.kind === "evaluation")
         return { reply: "Open an idea first. For example, say: let's talk about the habit tracker.", emotion: "neutral", intent: intent.kind, timings };
-      const t1 = now(); const reply = await d.generalAnswer(text); timings.llm = now() - t1;
+      const t1 = now(); const reply = capReply(honestyGuard(await d.generalAnswer(text), false, "I haven't saved anything. Say: add it as a skill, to create one.").text); timings.llm = now() - t1;
       // General questions are kept in an idea-less voice session so "make this an idea" can use them.
       if (!sess) sess = store.startSession({ channel: "voice", deviceId });
       return record(sess, { reply, emotion: "neutral", intent: "general" });
@@ -413,9 +493,10 @@ export function createExplorer(d: ExplorerDeps) {
     const q = intent.kind === "question" ? intent.text : text;
     const t1 = now(); const ctx = await loadContext(ideaId, q); timings.context = now() - t1;
     const p = buildContext(ctx, q); const t2 = now();
-    const raw = await d.llm([{ role: "system", content: p.system }, { role: "user", content: p.user }], { numPredict: 150, temperature: 0.3 });
+    const raw = await d.llm([{ role: "system", content: p.system + (sess ? honestyFacts(active.id) : "") }, { role: "user", content: p.user }], { numPredict: 150, temperature: 0.3 });
     timings.llm = now() - t2;
-    const g = finishGrounded(raw, ctx.facts);
+    const g0 = finishGrounded(raw, ctx.facts);
+    const g = { ...g0, text: capReply(honestyGuard(g0.text, false, "I haven't saved anything. Say: add it as a skill, to create one.").text) };
     log("grounded", JSON.stringify({ facts: ctx.facts.map(f => [f.tag, f.source, f.sim.toFixed(3)]), used: g.used }));
     return record(active, { reply: g.text || "Sorry, I don't have a short answer for that.", emotion: "neutral", intent: "grounded" });
   }
