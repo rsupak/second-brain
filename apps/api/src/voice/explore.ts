@@ -6,6 +6,7 @@ import { capReply, stripReasoning } from "./filters.js";
 import { parseCapture } from "./brain.js";
 import { classifyAction, prefilter, honestyGuard, INTENT_MIN_CONFIDENCE, type Classified, type TopicReq } from "./intent.js";
 import { ensureTopicSkillTables } from "../topic-skills.js";
+import { detectTutorToggle, linkedSkills, skillFacts, tutorSystem, finishTutor, stripCode, TUTOR_MODEL, TUTOR_NUM_CTX, TUTOR_NUM_PREDICT, type TutorState, type TutorFact } from "./tutor.js";
 import { createConversationStore, loadIdeaVectors, ensureIdeaEmbeddings, IDLE_MS, type ConversationStore, type Session, type Turn } from "../conversations.js";
 import { cosine, fromBlob } from "../research.js";
 
@@ -77,7 +78,7 @@ export function buildContext(ctx: IdeaContext, question: string, mode: "voice" |
   if (e) lines.push(`EVALUATION (1-5, cost 5 = cheapest): feasibility ${e.feasibility}, cost ${e.cost}, relevance ${e.relevance}, novelty ${e.novelty}. ${e.summary.slice(0, 300)}`);
   if (ctx.summary) lines.push(`EARLIER CONVERSATIONS: ${ctx.summary}`);
   if (ctx.facts.length) lines.push("VERIFIED FACTS FROM RICHARD'S RESEARCH:", ...ctx.facts.map(f => `[${f.tag}] ${f.text}`));
-  if (ctx.recent.length) lines.push("RECENT CONVERSATION:", ...ctx.recent.map(t => `${t.role === "note" ? "NOTE" : t.role === "user" ? "Richard" : "Bailey"} (${t.channel}): ${t.text.slice(0, 300)}`));
+  if (ctx.recent.length) lines.push("RECENT CONVERSATION:", ...ctx.recent.map(t => `${t.role === "note" ? "NOTE" : t.role === "user" ? "Richard" : "Bailey"} (${t.channel}): ${stripCode(t.text).slice(0, 300)}`));
   const system = "You are Bailey, Richard's local assistant. You are exploring one of Richard's ideas with him. " +
     (mode === "voice" ? "Answer in one to three short spoken sentences, plain text only." : "This is a text chat: answer in up to three short paragraphs of plain text (no markdown, no tables).") + " Use the context below. When you use a verified fact, put its tag such as [F1] right after it. " +
     "Do not invent research results; if the context doesn't cover the question, say so briefly and give a short general answer.\n\n" + lines.join("\n");
@@ -118,7 +119,7 @@ export function groundSummary(summary: string, source: string, minOverlap = 0.5)
 }
 
 // ---------- Explorer ----------
-export type LLM = (messages: Array<{ role: "system" | "user" | "assistant"; content: string }>, opts?: { numPredict?: number; temperature?: number; format?: "json" }) => Promise<string>;
+export type LLM = (messages: Array<{ role: "system" | "user" | "assistant"; content: string }>, opts?: { numPredict?: number; temperature?: number; format?: "json"; model?: string; numCtx?: number }) => Promise<string>;
 export type ExplorerDeps = {
   db: Database.Database; embed: (xs: string[]) => Promise<number[][]>; llm: LLM; model: string;
   captureIdea: (content: string) => Promise<{ id: string; title: string }>;
@@ -197,9 +198,11 @@ export function createExplorer(d: ExplorerDeps) {
     const title = ideaTitle(ideaId); const summary = store.getSummary(ideaId)?.summary; const recent = store.recentForIdea(ideaId, 6);
     if (!summary && !recent.length) return capReply(`Okay, ${title}. We haven't talked about this one yet. What would you like to explore?`);
     const raw = await d.llm([{ role: "system", content: "You are Bailey, a voice assistant. In one or two short spoken sentences, remind Richard where you left off on this idea. Use only the notes below; plain text, no lists." },
-      { role: "user", content: `IDEA: ${title}\n${summary ? `SUMMARY: ${summary}\n` : ""}LAST MESSAGES:\n${recent.map(t => `${t.role === "note" ? "NOTE" : t.role === "user" ? "Richard" : "Bailey"} (${t.channel}): ${t.text.slice(0, 300)}`).join("\n")}` }],
+      { role: "user", content: `IDEA: ${title}\n${summary ? `SUMMARY: ${summary}\n` : ""}LAST MESSAGES:\n${recent.map(t => `${t.role === "note" ? "NOTE" : t.role === "user" ? "Richard" : "Bailey"} (${t.channel}): ${stripCode(t.text).slice(0, 300)}`).join("\n")}` }],
       { numPredict: 90, temperature: 0.3 });
-    return capReply(`Okay, ${title}. ${capReply(raw, 2, 220)}`);
+    const tutored = d.db.prepare(`SELECT json_extract(state, '$.tutor.stack') FROM conversation_sessions WHERE idea_id = ? AND json_extract(state, '$.tutor.turns') > 0 ORDER BY last_activity_at DESC LIMIT 1`).pluck().get(ideaId) as string | undefined;
+    const st: string[] = tutored ? JSON.parse(tutored) : [];
+    return capReply(`Okay, ${title}. ${capReply(raw, 2, 220)}`) + (tutored !== undefined ? ` You also had a coding tutor session in the web chat${st.length ? ` on ${st.join(" and ")}` : ""}; the code is on the dashboard.` : "");
   }
 
   async function summarize(sessionId: string) {
@@ -207,7 +210,7 @@ export function createExplorer(d: ExplorerDeps) {
     const turns = store.turns(sessionId).filter(t => t.role !== "assistant" || t.text.length > 0);
     if (!turns.some(t => t.role === "user" || t.role === "note")) return null;
     const prev = store.getSummary(s.idea_id)?.summary ?? "";
-    const transcript = turns.map(t => `${t.role === "note" ? "NOTE" : t.role === "user" ? "Richard" : "Bailey"}: ${t.text}`).join("\n");
+    const transcript = turns.map(t => `${t.role === "note" ? "NOTE" : t.role === "user" ? "Richard" : "Bailey"}: ${stripCode(t.text).slice(0, 1500)}`).join("\n");
     const raw = await d.llm([{ role: "system", content: "Update the running summary of Richard's conversations about one idea. At most four plain sentences: what was discussed, notes he added, decisions and open questions. " +
       "Use only facts stated in the previous summary or the transcript; do not add anything new. Write about Richard in the third person." },
       { role: "user", content: `IDEA: ${ideaTitle(s.idea_id)}\nPREVIOUS SUMMARY: ${prev || "(none)"}\nTRANSCRIPT:\n${transcript}` }], { numPredict: 200, temperature: 0.2 });
@@ -328,19 +331,61 @@ export function createExplorer(d: ExplorerDeps) {
       "Richard creates skills by saying “add <topic> as a skill” and confirming the draft. " + (links.length ? `Earlier in this conversation these were created: ${links.map(l => l.kind.replace(/_/g, " ")).join(", ")}.` : "Nothing has been created in this conversation.");
   };
 
+  const stateOf = (sessionId: string): Record<string, any> => { const s = store.getSession(sessionId); try { return s?.state ? JSON.parse(s.state) ?? {} : {}; } catch { return {}; } };
+  const patchState = (sessionId: string, patch: Record<string, unknown>) => store.setState(sessionId, { ...stateOf(sessionId), ...patch });
+  const tutorOf = (sessionId: string): TutorState | null => stateOf(sessionId).tutor ?? null;
+  /** Turns tutor mode on/off for a web session. Stack: named by the user, else the idea's linked skills. */
+  function setTutor(sessionId: string, on: boolean, stack: string[] = []): TutorState {
+    const s = store.getSession(sessionId)!; const prev = tutorOf(sessionId);
+    const st = stack.length ? stack : (prev?.stack?.length && !on ? prev.stack : linkedSkills(d.db, s.idea_id).map(k => k.title));
+    const t: TutorState = { on, stack: st, since: on ? now() : prev?.since ?? now(), turns: prev?.turns ?? 0 };
+    patchState(sessionId, { tutor: t }); return t;
+  }
+  async function tutorAnswer(sessionId: string, text: string, t: TutorState) {
+    const s = store.getSession(sessionId)!;
+    const skills = linkedSkills(d.db, s.idea_id); const want = t.stack.map(x => x.toLowerCase());
+    const pick = want.length ? skills.filter(k => want.some(w => k.title.toLowerCase().includes(w) || w.includes(k.title.toLowerCase()))) : skills;
+    const all = skillFacts(d.db, (pick.length ? pick : skills).map(k => k.id));
+    let facts: TutorFact[] = [];
+    if (all.length) {
+      const [qv] = await d.embed([stripCode(text).slice(0, 1500) || text.slice(0, 1500)]); const fv = await cachedEmbed(all.map(f => f.text), factVecCache);
+      facts = all.map((f, i) => ({ ...f, sim: cosine(qv!, fv[i]!) })).filter(f => f.sim >= FACT_MIN_SIM).sort((a, b) => b.sim! - a.sim!).slice(0, 6).map((f, i) => ({ ...f, tag: `F${i + 1}` }));
+    }
+    const hist = store.turns(sessionId).slice(-9, -1).filter(x => x.role !== "note").map(x => ({ role: x.role as "user" | "assistant", content: x.text.slice(0, 3000) }));
+    const raw = await d.llm([{ role: "system", content: tutorSystem(t.stack, facts, s.idea_id ? ideaTitle(s.idea_id) : null) }, ...hist, { role: "user", content: text }],
+      { model: TUTOR_MODEL, numCtx: TUTOR_NUM_CTX, numPredict: TUTOR_NUM_PREDICT, temperature: 0.2 });
+    const f = finishTutor(raw, facts, NOT_DONE_HINT); if (f.removed.length) log("honesty guard removed", JSON.stringify(f.removed));
+    patchState(sessionId, { tutor: { ...t, turns: (t.turns ?? 0) + 1 } });
+    return { ...f, facts };
+  }
+
   /** Web chat turn. Keyword actions return a draft for the UI to confirm; nothing is created here. */
   async function webMessage(sessionId: string, text: string): Promise<{ reply: string; action?: { type: "idea_draft"; draft: IdeaDraft } | { type: "skill_draft"; proposal: SkillProposal }; actions?: Array<{ type: "skill_draft"; proposal: SkillProposal }>; used?: string[]; intent?: Classified; guarded?: string[]; timings: Record<string, number> }> {
     const t0 = now(); const timings: Record<string, number> = {};
-    const s = store.getSession(sessionId)!; const intent = parseIntent(text);
-    const t9 = now(); const act = await detectAction(sessionId, text, intent); timings.intent = now() - t9;
+    const s = store.getSession(sessionId)!;
+    const done = (reply: string, extra: object = {}) => { store.addTurn(sessionId, "assistant", reply, "web"); timings.total = now() - t0; return { reply, timings, tutor: tutorOf(sessionId), ...extra }; };
+    const toggle = detectTutorToggle(text);
+    if (toggle) {
+      store.addTurn(sessionId, "user", text, "web");
+      const was = tutorOf(sessionId)?.on ?? false; const t = setTutor(sessionId, toggle.on, toggle.stack);
+      return done(toggle.on ? `Tutor mode is on${t.stack.length ? ` for ${t.stack.join(" and ")}` : ""}. Paste code for a review, ask how something works, or ask for a short exercise. What are you trying to build right now? Say “exit tutor mode” to stop.`
+        : was ? "Tutor mode is off. I'm back to normal chat." : "Tutor mode wasn't on.", { intent: { intent: "tutor_toggle", topics: t.stack.map(n => ({ name: n, note: null })), confidence: 1, clarify: null, via: "regex" } });
+    }
+    const tutor = tutorOf(sessionId);
+    const codey = /```|\n\s*[}\]);]\s*\n/.test(text) || text.length > 1500; // pasted code is never an action request
+    const intent: Intent = codey ? ({ kind: "question", text } as Intent) : parseIntent(text);
+    const t9 = now(); const act: Classified = codey ? { intent: "none", topics: [], confidence: 1, clarify: null, via: "regex" } : await detectAction(sessionId, text, intent); timings.intent = now() - t9;
     store.addTurn(sessionId, "user", text, "web");
-    const done = (reply: string, extra: object = {}) => { store.addTurn(sessionId, "assistant", reply, "web"); timings.total = now() - t0; return { reply, timings, ...extra }; };
+    if (tutor?.on && act.intent === "none") {
+      const t2 = now(); const r = await tutorAnswer(sessionId, text, tutor); timings.llm = now() - t2;
+      return done(r.text, { intent: act, used: r.used, guarded: r.removed, mode: "tutor" });
+    }
     if (act.intent !== "none" && act.confidence < INTENT_MIN_CONFIDENCE)
       return done(act.clarify ?? (act.intent === "add_skill" ? `Do you want me to draft ${act.topics.length ? act.topics.map(t => t.name).join(" and ") : "this"} as a skill? Say “add ${act.topics[0]?.name ?? "this"} as a skill” to confirm.` : "Do you want me to save this as an idea? Say “make this an idea”."), { intent: act });
     if (act.intent === "status") return done(actionStatus(sessionId, act.topics), { intent: act });
     if (act.intent === "add_skill" && act.topics.length) {
       const props = await topicProposals(sessionId, act.topics);
-      store.setState(sessionId, { offered: props });
+      patchState(sessionId, { offered: props });
       const lines = props.map(p => p.mode === "idea" ? `• ${p.topic}: deep dive on this idea (${p.ideaTitle})` : `• ${p.topic}: new topic skill${p.relatedIdeaTitle ? `, linked to ${p.relatedIdeaTitle}` : ""}${/Focus:/.test(p.seed) ? " (" + p.seed.match(/Focus: ([^.]+)/)![1] + ")" : ""}`);
       return done(`I've drafted ${props.length === 1 ? "a skill" : props.length + " skills"}. Nothing is queued until you confirm each one:\n${lines.join("\n")}`,
         { action: { type: "skill_draft", proposal: props[0] }, actions: props.map(p => ({ type: "skill_draft", proposal: p })), intent: act });
@@ -351,7 +396,7 @@ export function createExplorer(d: ExplorerDeps) {
         : done("There isn't enough in this conversation yet to turn into an idea.");
     }
     if (act.intent === "add_skill") {
-      const p = await proposeSkill(sessionId); if (p) store.setState(sessionId, { offered: [p] });
+      const p = await proposeSkill(sessionId); if (p) patchState(sessionId, { offered: [p] });
       return p ? done(p.mode === "idea" ? `I can start a deep dive on this idea: ${p.ideaTitle}. Confirm to queue it.` : `I can start a deep dive on the topic "${p.topic}". Confirm to queue it.`, { action: { type: "skill_draft", proposal: p } })
         : done("There isn't enough in this conversation yet to pick a topic.");
     }
@@ -519,6 +564,6 @@ export function createExplorer(d: ExplorerDeps) {
     return record(active, { reply: g.text || "Sorry, I don't have a short answer for that.", emotion: "neutral", intent: "grounded" });
   }
 
-  return { handle, sweepIdle, summarize, recap, match, loadContext, store, draftIdea, proposeSkill, confirmIdea, confirmSkill, webMessage, closeSession, flush: () => Promise.all([...pendingSummaries]) };
+  return { setTutor, tutorOf, handle, sweepIdle, summarize, recap, match, loadContext, store, draftIdea, proposeSkill, confirmIdea, confirmSkill, webMessage, closeSession, flush: () => Promise.all([...pendingSummaries]) };
 }
 export type Explorer = ReturnType<typeof createExplorer>;

@@ -7,6 +7,7 @@ import { createConversationStore, type Session } from "./conversations.js";
 import { createExplorer } from "./voice/explore.js";
 import { createSkillStore, ActiveDeepDiveError, SkillExistsError, NotFoundError } from "./skill-jobs.js";
 import { createTopicSkillStore } from "./topic-skills.js";
+import { MAX_MESSAGE_CHARS } from "./voice/tutor.js";
 
 export const CHAT_MODEL = process.env.CHAT_MODEL ?? process.env.VOICE_MODEL ?? "gemma4:e4b-it-qat";
 const Id = z.string().min(1).max(100);
@@ -27,7 +28,7 @@ export async function chatRoutes(app: FastifyInstance, opts: { db: Database.Data
   const ex = createExplorer({
     db, model: CHAT_MODEL, log: (...a) => app.log.info(a.map(String).join(" ")),
     embed: async xs => (await import("./ai.js")).embedTexts(xs),
-    llm: async (m, o) => (await import("./ai.js")).generateResponse(m, { model: CHAT_MODEL, think: false, temperature: o?.temperature ?? 0.3, numPredict: o?.numPredict ?? 450, numCtx: 4096, ...(o?.format ? { format: o.format } : {}), timeoutMs: 120_000 }),
+    llm: async (m, o) => (await import("./ai.js")).generateResponse(m, { model: o?.model ?? CHAT_MODEL, think: false, temperature: o?.temperature ?? 0.3, numPredict: o?.numPredict ?? 450, numCtx: o?.numCtx ?? 4096, ...(o?.format ? { format: o.format } : {}), timeoutMs: o?.model ? 300_000 : 120_000 }),
     captureIdea: async c => opts.createIdea(c.split(/\s+/).slice(0, 10).join(" "), c),
     createIdea: opts.createIdea,
     createSkill: async id => skillResult(() => skills.create(id)),
@@ -36,7 +37,7 @@ export async function chatRoutes(app: FastifyInstance, opts: { db: Database.Data
   });
   const ideaExists = db.prepare(`SELECT id FROM ideas WHERE id = ?`).pluck();
   const skillExists = db.prepare(`SELECT id FROM skills WHERE id = ?`).pluck();
-  const view = (s: Session) => ({ id: s.id, ideaId: s.idea_id, skillId: s.skill_id, channel: s.channel, startedAt: s.started_at, lastActivityAt: s.last_activity_at, endedAt: s.ended_at, endReason: s.end_reason });
+  const view = (s: Session) => ({ id: s.id, ideaId: s.idea_id, skillId: s.skill_id, channel: s.channel, startedAt: s.started_at, lastActivityAt: s.last_activity_at, endedAt: s.ended_at, endReason: s.end_reason, tutor: ex.tutorOf(s.id) });
   const msgs = (id: string) => store.turns(id).map(t => ({ id: t.id, role: t.role, text: t.text, channel: t.channel, createdAt: t.created_at }));
   const webSession = (id: string) => { const s = store.getSession(id); return s && s.channel === "web" ? s : undefined; };
 
@@ -58,7 +59,7 @@ export async function chatRoutes(app: FastifyInstance, opts: { db: Database.Data
     return { session: view(s), messages: msgs(s.id), links: store.links(s.id) };
   });
   app.post("/chat/sessions/:id/messages", async (request, reply) => {
-    const p = z.object({ id: Id }).safeParse(request.params); const b = z.object({ text: z.string().trim().min(1).max(4000) }).safeParse(request.body);
+    const p = z.object({ id: Id }).safeParse(request.params); const b = z.object({ text: z.string().trim().min(1).max(MAX_MESSAGE_CHARS) }).safeParse(request.body);
     if (!p.success || !b.success) return reply.code(400).send({ error: "Invalid request" });
     let s = webSession(p.data.id); if (!s) return reply.code(404).send({ error: "Chat session not found" });
     let continuedFrom: string | undefined;
@@ -66,8 +67,16 @@ export async function chatRoutes(app: FastifyInstance, opts: { db: Database.Data
     const before = store.turns(s.id).length;
     try {
       const r = await ex.webMessage(s.id, b.data.text);
-      return { sessionId: s.id, ...(continuedFrom ? { continuedFrom } : {}), messages: msgs(s.id).slice(before), action: r.action ?? null, actions: r.actions ?? (r.action ? [r.action] : []), intent: r.intent ? { intent: r.intent.intent, topics: r.intent.topics, confidence: r.intent.confidence, via: r.intent.via } : null, used: r.used ?? [], timings: r.timings };
+      return { sessionId: s.id, ...(continuedFrom ? { continuedFrom } : {}), messages: msgs(s.id).slice(before), action: r.action ?? null, actions: r.actions ?? (r.action ? [r.action] : []), intent: r.intent ? { intent: r.intent.intent, topics: r.intent.topics, confidence: r.intent.confidence, via: r.intent.via } : null, used: r.used ?? [], tutor: (r as any).tutor ?? null, mode: (r as any).mode ?? "chat", timings: r.timings };
     } catch (e) { request.log.error(e); return reply.code(503).send({ error: "AI response unavailable", sessionId: s.id }); }
+  });
+  app.post("/chat/sessions/:id/mode", async (request, reply) => {
+    const p = z.object({ id: Id }).safeParse(request.params);
+    const b = z.object({ tutor: z.boolean(), stack: z.array(z.string().trim().min(1).max(40)).max(4).optional() }).safeParse(request.body);
+    if (!p.success || !b.success) return reply.code(400).send({ error: "Invalid request" });
+    const s = webSession(p.data.id); if (!s) return reply.code(404).send({ error: "Chat session not found" });
+    if (s.ended_at) return reply.code(409).send({ error: "Chat session is closed" });
+    return { session: view(store.getSession(s.id)!), tutor: ex.setTutor(s.id, b.data.tutor, b.data.stack ?? []) };
   });
   app.post("/chat/sessions/:id/close", async (request, reply) => {
     const p = z.object({ id: Id }).safeParse(request.params); const s = p.success ? webSession(p.data.id) : undefined;
