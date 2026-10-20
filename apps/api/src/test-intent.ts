@@ -53,6 +53,8 @@ const db = new Database(dbPath); db.pragma("busy_timeout = 5000");
 const n = (sql: string, ...a: unknown[]) => db.prepare(sql).pluck().get(...a) as number;
 const ideaId = db.prepare(`SELECT id FROM ideas WHERE title = 'Contextual Reminder App Development'`).pluck().get() as string;
 check("copy has Richard's idea", !!ideaId);
+// Copy only: free the topic keys of topic skills that already exist (e.g. live Flutter/Dart) so the confirm path creates fresh ones.
+db.prepare(`UPDATE topic_skills SET topic_key = topic_key || ' pre-existing ' || skill_id WHERE topic_key NOT LIKE '% pre-existing %'`).run();
 const { app } = await import("./server.js"); await app.ready();
 const post = (url: string, p: unknown) => app.inject({ method: "POST", url, payload: JSON.stringify(p), headers: { "content-type": "application/json" } });
 const sid = (await post("/chat/sessions", { ideaId })).json().session.id;
