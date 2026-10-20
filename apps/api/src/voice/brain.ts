@@ -41,9 +41,9 @@ export async function postIdea(title: string, content: string): Promise<{ id: st
   if (res.status !== 201) throw new Error(`POST /ideas -> HTTP ${res.status}`);
   const body = await res.json() as any; return { id: String(body?.idea?.id ?? ""), title: String(body?.idea?.title ?? title) };
 }
-export async function createTopicSkill(topic: string, seed: string, sessionId: string | null): Promise<{ status: number; body: any }> {
+export async function createTopicSkill(topic: string, seed: string, sessionId: string | null, relatedIdeaId: string | null = null): Promise<{ status: number; body: any }> {
   const api = process.env.VOICE_API_URL ?? "http://127.0.0.1:3333";
-  const res = await fetch(api + "/skills/topic", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ topic, seed, sessionId }) });
+  const res = await fetch(api + "/skills/topic", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ topic, seed, sessionId, ...(relatedIdeaId ? { relatedIdeaId } : {}) }) });
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 

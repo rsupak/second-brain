@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { capReply, stripReasoning } from "./filters.js";
 import { parseCapture } from "./brain.js";
 import { classifyAction, prefilter, honestyGuard, INTENT_MIN_CONFIDENCE, type Classified, type TopicReq } from "./intent.js";
+import { ensureTopicSkillTables } from "../topic-skills.js";
 import { createConversationStore, loadIdeaVectors, ensureIdeaEmbeddings, IDLE_MS, type ConversationStore, type Session, type Turn } from "../conversations.js";
 import { cosine, fromBlob } from "../research.js";
 
@@ -125,20 +126,33 @@ export type ExplorerDeps = {
   /** Existing POST /ideas logic (auto-queues expansion, evaluation, research). */
   createIdea: (title: string, content: string) => Promise<{ id: string; title: string }>;
   /** Topic skill (no parent idea of Richard's): POST /skills/topic logic. */
-  createTopicSkill: (topic: string, seed: string, sessionId: string | null) => Promise<{ status: number; body: any }>;
+  createTopicSkill: (topic: string, seed: string, sessionId: string | null, relatedIdeaId?: string | null) => Promise<{ status: number; body: any }>;
   generalAnswer: (q: string) => Promise<string>;
   now?: () => number; log?: (...a: unknown[]) => void; idleMs?: number;
 };
 type Pending = { kind: "confirm" | "choose"; candidates: Array<{ id: string; title: string }> }
   | { kind: "save_idea"; draft: IdeaDraft } | { kind: "save_skill"; proposal: SkillProposal; proposals?: SkillProposal[] };
 export type IdeaDraft = { title: string; content: string };
-export type SkillProposal = { mode: "idea" | "topic"; topic: string; seed: string; ideaId: string | null; ideaTitle: string | null; fit: number | null };
+export type SkillProposal = { mode: "idea" | "topic"; topic: string; seed: string; ideaId: string | null; ideaTitle: string | null; fit: number | null; relatedIdeaId?: string | null; relatedIdeaTitle?: string | null };
+/** A named topic counts as "the idea itself" only when it is (nearly) the idea; otherwise it is its own topic skill linked to the idea. */
+export const IDEA_SELF_FIT = Number(process.env.IDEA_SELF_FIT_MIN_SIM ?? 0.85);
+const normT = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+export function isIdeaItself(name: string, ideaTitle: string, fit: number | null): boolean {
+  const n = normT(name), t = normT(ideaTitle);
+  if (!n) return true;
+  if (/^(this|the|my) (idea|project|app|application)( itself)?$/.test(n) || n === "it" || n === "this") return true;
+  if (n === t || (n.length >= 12 && t.includes(n)) || (t.length >= 12 && n.includes(t))) return true;
+  return fit !== null && fit >= IDEA_SELF_FIT;
+}
+/** Topic-agnostic research guidance; the deep dive reads it from the seed text. */
+export const SOURCE_HINT = "Prefer primary sources: official documentation, specifications and practical reference or how-to material for this topic, with concrete usage details.";
 export const SKILL_FIT = Number(process.env.SKILL_FIT_MIN_SIM ?? 0.6);
 const KEYWORD = /\b(make|turn) (this|that|it)\b.*\b(an idea|a skill)\b|\badd this as a skill\b/i;
 export function parseJsonObject(s: string): any { const m = /\{[\s\S]*\}/.exec(s); if (!m) return null; try { return JSON.parse(m[0]); } catch { return null; } }
 export type Reply = { reply: string; emotion: "neutral" | "happy" | "sad"; intent: string; sessionId?: string; ideaId?: string | null; timings?: Record<string, number> };
 
 export function createExplorer(d: ExplorerDeps) {
+  ensureTopicSkillTables(d.db); // skill_idea_links (idempotent)
   const now = d.now ?? Date.now, log = d.log ?? (() => {}), idleMs = d.idleMs ?? IDLE_MS;
   const store: ConversationStore = createConversationStore(d.db, now);
   const titleVecCache = new Map<string, number[]>(); const factVecCache = new Map<string, number[]>();
@@ -153,7 +167,7 @@ export function createExplorer(d: ExplorerDeps) {
   async function candidates(): Promise<Candidate[]> {
     const ideas = d.db.prepare(`SELECT id, title FROM ideas`).all() as Array<{ id: string; title: string }>;
     const vecs = loadIdeaVectors(d.db);
-    const skills = d.db.prepare(`SELECT idea_id, title FROM skills`).all() as Array<{ idea_id: string; title: string }>;
+    const skills = d.db.prepare(`SELECT s.idea_id, s.title FROM skills s UNION ALL SELECT l.idea_id, s.title FROM skill_idea_links l JOIN skills s ON s.id = l.skill_id`).all() as Array<{ idea_id: string; title: string }>; // linked topic skills help recall the idea
     const titleVecs = await cachedEmbed([...ideas.map(i => i.title), ...skills.map(s => s.title)], titleVecCache);
     return ideas.map((i, k) => ({ id: i.id, title: i.title, contentVec: vecs.get(i.id) ?? null,
       titleVecs: [titleVecs[k]!, ...skills.flatMap((s, j) => s.idea_id === i.id ? [titleVecs[ideas.length + j]!] : [])] }));
@@ -169,7 +183,7 @@ export function createExplorer(d: ExplorerDeps) {
     const idea = d.db.prepare(`SELECT title, content FROM ideas WHERE id = ?`).get(ideaId) as { title: string; content: string };
     const evaluation = (d.db.prepare(`SELECT feasibility, cost, relevance, novelty, summary FROM idea_evaluations WHERE idea_id = ?`).get(ideaId) as IdeaContext["evaluation"]) ?? null;
     const research = (d.db.prepare(`SELECT claim FROM research_findings WHERE idea_id = ? AND verified = 1`).pluck().all(ideaId) as string[]).map(t => ({ text: t, source: "research" as const }));
-    const skill = (d.db.prepare(`SELECT f.claim FROM skill_findings f JOIN skills s ON s.id = f.skill_id AND f.version = s.version WHERE s.idea_id = ? AND f.verified = 1`).pluck().all(ideaId) as string[]).map(t => ({ text: t, source: "skill" as const }));
+    const skill = (d.db.prepare(`SELECT f.claim FROM skill_findings f JOIN skills s ON s.id = f.skill_id AND f.version = s.version WHERE (s.idea_id = ? OR s.id IN (SELECT skill_id FROM skill_idea_links WHERE idea_id = ?)) AND f.verified = 1`).pluck().all(ideaId, ideaId) as string[]).map(t => ({ text: t, source: "skill" as const }));
     const all = [...research, ...skill];
     let facts: Fact[] = [];
     if (all.length) {
@@ -245,7 +259,8 @@ export function createExplorer(d: ExplorerDeps) {
       fit = iv ? Number(cosine(tv!, iv).toFixed(3)) : null;
     }
     const useIdea = !!ideaRow && fit !== null && fit >= SKILL_FIT;
-    return { mode: useIdea ? "idea" : "topic", topic, seed, ideaId: useIdea ? ideaRow!.id : null, ideaTitle: useIdea ? ideaRow!.title : null, fit };
+    return { mode: useIdea ? "idea" : "topic", topic, seed, ideaId: useIdea ? ideaRow!.id : null, ideaTitle: useIdea ? ideaRow!.title : null, fit,
+      relatedIdeaId: !useIdea && ideaRow ? ideaRow.id : null, relatedIdeaTitle: !useIdea && ideaRow ? ideaRow.title : null };
   }
 
   /** Confirmed idea draft -> existing POST /ideas logic; links the session (and attaches it if it had no idea). */
@@ -255,7 +270,7 @@ export function createExplorer(d: ExplorerDeps) {
     return r;
   }
   async function confirmSkill(sessionId: string, p: SkillProposal) {
-    const r = p.mode === "idea" && p.ideaId ? await d.createSkill(p.ideaId) : await d.createTopicSkill(p.topic, p.seed, sessionId);
+    const r = p.mode === "idea" && p.ideaId ? await d.createSkill(p.ideaId) : await d.createTopicSkill(p.topic, p.seed, sessionId, p.relatedIdeaId ?? null);
     const skillId = r.body?.skillId as string | undefined;
     if (r.status === 202 && skillId) store.link(sessionId, p.mode === "idea" ? "queued_skill" : "created_topic_skill", skillId);
     return r;
@@ -273,9 +288,11 @@ export function createExplorer(d: ExplorerDeps) {
     const vecs = iv ? await d.embed(topics.map(t => `${t.name}\n${t.note ?? ""}`)) : [];
     return topics.map((t, i) => {
       const fit = iv ? Number(cosine(vecs[i]!, iv).toFixed(3)) : null;
-      const useIdea = !!ideaRow && fit !== null && fit >= SKILL_FIT;
-      const seed = `${t.name}.` + (t.note ? ` Focus: ${t.note.replace(/[.\s]+$/, "")}.` : "") + (ideaRow ? ` Context: Richard is considering it for his idea "${ideaRow.title}".` : "");
-      return { mode: useIdea ? "idea" : "topic", topic: t.name, seed, ideaId: useIdea ? ideaRow!.id : null, ideaTitle: useIdea ? ideaRow!.title : null, fit } as SkillProposal;
+      // Named topics are their own skills (linked to the open idea) unless the topic really is the idea itself.
+      const useIdea = !!ideaRow && isIdeaItself(t.name, ideaRow.title, fit);
+      const seed = `${t.name}.` + (t.note ? ` Focus: ${t.note.replace(/[.\s]+$/, "")}.` : "") + (ideaRow ? ` Context: Richard wants this for his idea "${ideaRow.title}".` : "") + ` ${SOURCE_HINT}`;
+      return { mode: useIdea ? "idea" : "topic", topic: useIdea ? ideaRow!.title : t.name, seed, ideaId: useIdea ? ideaRow!.id : null, ideaTitle: useIdea ? ideaRow!.title : null, fit,
+        relatedIdeaId: !useIdea && ideaRow ? ideaRow.id : null, relatedIdeaTitle: !useIdea && ideaRow ? ideaRow.title : null } as SkillProposal;
     });
   }
   /** Real state for "are you adding X?": skills by title, drafts offered in this session, links. */
@@ -324,7 +341,7 @@ export function createExplorer(d: ExplorerDeps) {
     if (act.intent === "add_skill" && act.topics.length) {
       const props = await topicProposals(sessionId, act.topics);
       store.setState(sessionId, { offered: props });
-      const lines = props.map(p => p.mode === "idea" ? `• ${p.topic}: deep dive on this idea (${p.ideaTitle})` : `• ${p.topic}: new topic skill${/Focus:/.test(p.seed) ? " (" + p.seed.match(/Focus: ([^.]+)/)![1] + ")" : ""}`);
+      const lines = props.map(p => p.mode === "idea" ? `• ${p.topic}: deep dive on this idea (${p.ideaTitle})` : `• ${p.topic}: new topic skill${p.relatedIdeaTitle ? `, linked to ${p.relatedIdeaTitle}` : ""}${/Focus:/.test(p.seed) ? " (" + p.seed.match(/Focus: ([^.]+)/)![1] + ")" : ""}`);
       return done(`I've drafted ${props.length === 1 ? "a skill" : props.length + " skills"}. Nothing is queued until you confirm each one:\n${lines.join("\n")}`,
         { action: { type: "skill_draft", proposal: props[0] }, actions: props.map(p => ({ type: "skill_draft", proposal: p })), intent: act });
     }
