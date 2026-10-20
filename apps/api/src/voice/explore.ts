@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { capReply, stripReasoning } from "./filters.js";
 import { parseCapture } from "./brain.js";
 import { classifyAction, prefilter, honestyGuard, INTENT_MIN_CONFIDENCE, type Classified, type TopicReq } from "./intent.js";
-import { createConversationStore, loadIdeaVectors, IDLE_MS, type ConversationStore, type Session, type Turn } from "../conversations.js";
+import { createConversationStore, loadIdeaVectors, ensureIdeaEmbeddings, IDLE_MS, type ConversationStore, type Session, type Turn } from "../conversations.js";
 import { cosine, fromBlob } from "../research.js";
 
 export type Intent =
@@ -268,7 +268,8 @@ export function createExplorer(d: ExplorerDeps) {
   async function topicProposals(sessionId: string, topics: TopicReq[]): Promise<SkillProposal[]> {
     const s = store.getSession(sessionId);
     const ideaRow = s?.idea_id ? d.db.prepare(`SELECT id, title FROM ideas WHERE id = ?`).get(s.idea_id) as { id: string; title: string } : undefined;
-    const iv = ideaRow ? loadIdeaVectors(d.db).get(ideaRow.id) : undefined;
+    let iv = ideaRow ? loadIdeaVectors(d.db).get(ideaRow.id) : undefined;
+    if (ideaRow && !iv) { await ensureIdeaEmbeddings(d.db, d.embed); iv = loadIdeaVectors(d.db).get(ideaRow.id); } // ideas added after the backfill
     const vecs = iv ? await d.embed(topics.map(t => `${t.name}\n${t.note ?? ""}`)) : [];
     return topics.map((t, i) => {
       const fit = iv ? Number(cosine(vecs[i]!, iv).toFixed(3)) : null;
