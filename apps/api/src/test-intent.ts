@@ -62,7 +62,7 @@ const say = async (text: string) => { const r = (await post(`/chat/sessions/${si
 await say("deep dive into a multi-platform application for the purpose of the functionality here. Needs to be iOS and Android compatible. Can use either Flutter or React Native.").then(r => transcript.push(`  [intent ${JSON.stringify(r.intent)} actions=${r.actions.length}]`));
 const r1 = await say("add flutter and react native as skills. store API knowledge for both frameworks for recall at a later date during development.");
 const props = r1.actions.map((a: any) => a.proposal);
-check("Richard's phrasing -> two topic-skill drafts, nothing queued", props.length === 2 && props.every((p: any) => p.mode === "topic" && typeof p.fit === "number" && p.fit < 0.6) && n(`SELECT count(*) FROM jobs WHERE type='deep_dive'`) === jobs0, props.map((p: any) => `${p.topic} fit=${p.fit} seed="${p.seed}"`));
+check("Richard's phrasing -> two topic-skill drafts, nothing queued", props.length === 2 && props.every((p: any) => p.mode === "topic" && p.relatedIdeaId === ideaId) && n(`SELECT count(*) FROM jobs WHERE type='deep_dive'`) === jobs0, props.map((p: any) => `${p.topic} fit=${p.fit} seed="${p.seed}"`));
 check("purpose note carried into the seed (deep-dive focus)", props.every((p: any) => /Focus: .*API/i.test(p.seed)));
 const r1text = r1.messages.find((m: any) => m.role === "assistant").text;
 check("draft reply is honest (says nothing is queued until confirm)", /Nothing is queued until you confirm/.test(r1text) && !/I(?:'m| am) adding/i.test(r1text), r1text);
@@ -72,13 +72,39 @@ check("status question answered from real state (drafts waiting, not added)", /n
 const r3 = await say("if we use flutter, we'll also need knowledge for Dart and it's relevant documentation");
 const r3text = r3.messages.find((m: any) => m.role === "assistant").text;
 check("ordinary reply never claims an unperformed action", !CLAIM.test(r3text), `${r3text.slice(0, 200)} | guarded=${JSON.stringify(r3.guarded ?? [])}`);
-const conf = await post("/skills/topic", { topic: props[0].topic, seed: props[0].seed, sessionId: sid });
+const conf = await post("/skills/topic", { topic: props[0].topic, seed: props[0].seed, sessionId: sid, relatedIdeaId: props[0].relatedIdeaId });
 check("confirming one draft queues exactly one deep dive", conf.statusCode === 202 && n(`SELECT count(*) FROM jobs WHERE type='deep_dive'`) === jobs0 + 1);
 const r4 = await say(`are you adding ${props[0].topic} and ${props[1].topic} as skills?`);
 const r4text = r4.messages.find((m: any) => m.role === "assistant").text;
 check("status after confirm: first exists, second still a draft", new RegExp(`${props[0].topic}: yes`, "i").test(r4text) && new RegExp(`${props[1].topic}: not yet`, "i").test(r4text), r4text);
 const r5 = await say("make this an idea");
 check("exact phrase still works", r5.action?.type === "idea_draft");
+
+// ---------- Richard's 2nd bug: "for this idea/project" with named frameworks ----------
+const { isIdeaItself, SOURCE_HINT } = await import("./voice/explore.js");
+const T = "Contextual Reminder App Development";
+check("isIdeaItself: frameworks are not the idea", !isIdeaItself("Flutter", T, 0.64) && !isIdeaItself("Dart", T, 0.625));
+check("isIdeaItself: 'this idea' / the title / very high fit are the idea", isIdeaItself("this idea", T, null) && isIdeaItself("contextual reminder app development", T, 0.5) && isIdeaItself("reminders", T, 0.9));
+const sid2 = (await post("/chat/sessions", { ideaId })).json().session.id;
+const b1 = (await post(`/chat/sessions/${sid2}/messages`, { text: "let's add flutter and dart as skills for this idea/project. Do a deep dive on each skill. I want to be able to ask you questions about implementation during development. Do not include react native for now." })).json();
+const p2 = (b1.actions ?? []).map((a: any) => a.proposal);
+const b1text = b1.messages.find((m: any) => m.role === "assistant").text;
+transcript.push(`You (session 2): let's add flutter and dart as skills for this idea/project...`, `Bailey: ${b1text}`);
+check("flutter+dart 'for this idea' -> 2 topic drafts titled by topic, linked to the idea, no React Native",
+  p2.length === 2 && p2.every((p: any) => p.mode === "topic" && p.relatedIdeaId === ideaId) && /flutter/i.test(p2.map((p: any) => p.topic).join()) && /dart/i.test(p2.map((p: any) => p.topic).join()) && !/react/i.test(JSON.stringify(p2)),
+  p2.map((p: any) => `${p.mode}:${p.topic} fit=${p.fit} rel=${p.relatedIdeaTitle} seed="${p.seed}"`));
+check("draft labels show the real topic, not 'deep dive on this idea'", !/deep dive on this idea/i.test(b1text) && /Flutter/i.test(b1text) && /Dart/i.test(b1text), b1text);
+check("seed carries intent + source hint", p2.every((p: any) => p.seed.includes(SOURCE_HINT) && /implement|develop/i.test(p.seed)));
+const cf = await post("/skills/topic", { topic: p2[1].topic, seed: p2[1].seed, sessionId: sid2, relatedIdeaId: p2[1].relatedIdeaId });
+const newId = cf.json().skillId;
+check("confirm -> topic skill with its own title, linked to the idea", cf.statusCode === 202 && db.prepare(`SELECT title FROM skills WHERE id = ?`).pluck().get(newId) === p2[1].topic && n(`SELECT count(*) FROM skill_idea_links WHERE skill_id = '${newId}' AND idea_id = '${ideaId}'`) === 1);
+check("anchor content (deep-dive focus) = seed", db.prepare(`SELECT i.content FROM topic_skills t JOIN ideas i ON i.id = t.anchor_idea_id WHERE t.skill_id = ?`).pluck().get(newId) === p2[1].seed);
+const rel = (await app.inject({ method: "GET", url: `/ideas/${ideaId}/related-skills` })).json();
+check("idea page lists the related skill", rel.skills.some((s: any) => s.id === newId), rel);
+check("relatedIdeaId must be a real, non-anchor idea", (await post("/skills/topic", { topic: "Zig", seed: "Zig.", relatedIdeaId: "nope" })).statusCode === 404);
+const b2 = (await post(`/chat/sessions/${sid2}/messages`, { text: "can you do a deep dive on this idea itself?" })).json();
+const ip = [...(b2.actions ?? []).map((a: any) => a.proposal), b2.action?.proposal].filter(Boolean);
+check("'deep dive on this idea itself' -> idea mode", ip.length >= 1 && ip.every((p: any) => p.mode === "idea" && p.ideaId === ideaId), JSON.stringify(ip).slice(0, 300));
 await app.close();
 
 // ---------- voice: multi-topic confirm ----------
