@@ -48,3 +48,10 @@ section.topic h3 { text-transform: capitalize; }
 .chat-log { max-height: 420px; overflow-y: auto; margin: 8px 0; } .chat-msg { padding: 6px 0 6px 8px; border-left: 2px solid var(--line); margin: 4px 0; }
 .chat-msg.assistant { border-left-color: var(--accent); } .card.draft { border-color: var(--accent); background: #f7faff; }
 button.secondary { background: #fff; color: var(--accent); }
+
+/* tutor mode: code blocks */
+.code-block { border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; background: #f6f8fa; }
+.code-head { display: flex; justify-content: space-between; align-items: center; padding: 2px 6px; border-bottom: 1px solid var(--line); }
+.code-block pre { margin: 0; padding: 8px; overflow-x: auto; white-space: pre; tab-size: 2; font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.copy-btn { font-size: 11px; padding: 1px 8px; }
+.mono-input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 2; }

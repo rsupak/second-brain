@@ -233,12 +233,27 @@ function chatPanel(ideaId) {
   return box;
 }
 // One chat session: transcript, input, close, attach-to-idea (general chats), and keyword action cards.
+// Chat text with fenced code blocks (```lang ... ```): monospace, indentation kept, copy button. Text is never parsed as HTML.
+function richText(text) {
+  const out = []; const re = /```([^\n`]*)\n([\s\S]*?)(?:```|$)/g; let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(el("span", { class: "prose" }, text.slice(last, m.index)));
+    const code = m[2].replace(/\n$/, ""); const lang = m[1].trim();
+    const btn = el("button", { class: "secondary copy-btn", onclick: async () => { try { await navigator.clipboard.writeText(code); btn.textContent = "Copied"; } catch { btn.textContent = "Copy failed"; } setTimeout(() => (btn.textContent = "Copy"), 1500); } }, "Copy");
+    out.push(el("div", { class: "code-block" }, el("div", { class: "code-head" }, el("span", { class: "muted small" }, lang || "code"), btn), el("pre", {}, el("code", { class: lang ? `lang-${lang}` : "" }, code))));
+    last = re.lastIndex;
+  }
+  if (last < text.length) out.push(el("span", { class: "prose" }, text.slice(last)));
+  return out;
+}
 function chatView(sessionId) {
   const wrap = el("div", { class: "chat" }); let sid = sessionId;
   const log = el("div", { class: "chat-log" }); const actions = el("div", {}); const status = el("div", { class: "small muted" });
-  const input = el("textarea", { class: "wide", rows: 3, placeholder: "Message… (try “make this an idea” or “add this as a skill”)" });
+  const input = el("textarea", { class: "wide mono-input", rows: 4, maxlength: 20000, placeholder: "Message… (try “make this an idea”, “add this as a skill”, or “tutor me on Dart” and paste code)" });
+  const tutorBox = el("input", { type: "checkbox", onchange: async () => { const r = await api(`/chat/sessions/${encodeURIComponent(sid)}/mode`, JSON_POST({ tutor: tutorBox.checked })); if (!r.ok) { tutorBox.checked = !tutorBox.checked; status.textContent = `Tutor toggle failed (HTTP ${r.status})`; } else tutorLabel.title = r.body.tutor.stack.join(", "); } });
+  const tutorLabel = el("label", { class: "small" }, tutorBox, " Tutor");
   const who = { user: "You", assistant: "Bailey", note: "Note" };
-  const msgNode = m => el("div", { class: `chat-msg ${m.role}` }, el("span", { class: `channel ${m.channel}` }, m.channel), " ", el("strong", {}, `${who[m.role] || m.role}: `), el("span", { class: "prose" }, m.text));
+  const msgNode = m => el("div", { class: `chat-msg ${m.role}` }, el("span", { class: `channel ${m.channel}` }, m.channel), " ", el("strong", {}, `${who[m.role] || m.role}: `), el("div", { class: "msg-body" }, ...richText(m.text)));
   const head = el("div", { class: "small muted" });
   const linkTo = (kind, targetId) => api(`/chat/sessions/${encodeURIComponent(sid)}/links`, JSON_POST({ kind, targetId }));
   function ideaDraftCard(draft) {
@@ -270,7 +285,7 @@ function chatView(sessionId) {
   async function refresh() {
     const r = await api(`/chat/sessions/${encodeURIComponent(sid)}`);
     if (!r.ok) { wrap.replaceChildren(errorBox(`Chat unavailable (HTTP ${r.status})`)); return; }
-    const s = r.body.session;
+    const s = r.body.session; tutorBox.checked = !!s.tutor?.on; tutorLabel.title = s.tutor?.stack?.join(", ") || "";
     log.replaceChildren(...(r.body.messages.length ? r.body.messages.map(msgNode) : [el("p", { class: "muted small" }, "No messages yet.")]));
     head.replaceChildren(s.ideaId ? ["About ", el("a", { href: `#/idea/${encodeURIComponent(s.ideaId)}` }, "this idea")] : "General chat (not tied to an idea)", ` · started ${fmtTime(s.startedAt)}`, s.endedAt ? ` · closed (${s.endReason})` : "");
     if (!s.ideaId && !attachBox.childNodes.length) {
@@ -293,7 +308,7 @@ function chatView(sessionId) {
     else if (r.body.action?.type === "skill_draft") actions.append(skillDraftCard(r.body.action.proposal));
   } }, "Send");
   const close = el("button", { class: "secondary", onclick: async () => { const r = await api(`/chat/sessions/${encodeURIComponent(sid)}/close`, JSON_POST({})); status.textContent = r.ok ? (r.body.summaryQueued ? "Closed. A summary is being written for the AIPI recap." : "Closed.") : `Close failed (HTTP ${r.status})`; refresh(); } }, "Close chat");
-  wrap.append(head, log, actions, input, el("div", {}, send, " ", close, " ", attachBox), status);
+  wrap.append(head, log, actions, input, el("div", {}, send, " ", close, " ", tutorLabel, " ", attachBox), status);
   refresh();
   return wrap;
 }
