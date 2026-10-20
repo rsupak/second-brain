@@ -28,6 +28,7 @@ check("conversation routes are read-only (POST 404)", (await app.inject({ method
 check("existing /health and /ideas unchanged", (await app.inject({ method: "GET", url: "/health" })).json().status === "ok" && Array.isArray((await app.inject({ method: "GET", url: "/ideas" })).json()));
 const js = (await app.inject({ method: "GET", url: "/dashboard/app.js" })).body; const css = (await app.inject({ method: "GET", url: "/dashboard/styles.css" })).body;
 check("dashboard: conversationsPanel on idea page, channel badge, summary", js.includes("function conversationsPanel(") && js.includes("conversationsPanel(id)") && js.includes("/conversations`") && js.includes('class: `channel ${m.channel}`') && css.includes(".channel.voice"));
+check("dashboard: web chat UI (nav, chatView, draft cards with Confirm/Cancel, attach, topic anchors hidden from Ideas)", js.includes("function chatView(") && js.includes("function chatPanel(") && js.includes("ideaDraftCard") && js.includes("skillDraftCard") && js.includes('"/skills/topic"') && js.includes("/attach`") && js.includes('i.origin !== "topic"') && (await app.inject({ method: "GET", url: "/" })).body.includes('href="#/chat"'));
 check("dashboard: still no innerHTML/eval", !/innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function/.test(js));
 check("legacy conversation_messages untouched", db.prepare(`SELECT count(*) FROM conversation_messages`).pluck().get() === legacy);
 await app.close();
