@@ -81,6 +81,7 @@ export function finishTutor(raw: string, facts: TutorFact[], notDoneHint: string
       ok.forEach(t => { if (!used.includes(t)) used.push(t); });
       return ok.length ? `[${ok.join(", ")}]` : "";
     });
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, "$1").replace(/^#{1,6}\s+/gm, ""); // plain prose: no bold/headings (code untouched)
     const h = honestyGuard(s, false, ""); removed.push(...h.removed); s = h.removed.length ? h.text : s;
     return s;
   });
