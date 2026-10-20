@@ -31,7 +31,7 @@ export async function chatRoutes(app: FastifyInstance, opts: { db: Database.Data
     captureIdea: async c => opts.createIdea(c.split(/\s+/).slice(0, 10).join(" "), c),
     createIdea: opts.createIdea,
     createSkill: async id => skillResult(() => skills.create(id)),
-    createTopicSkill: async (t, s, sid) => skillResult(() => topics.create(t, s, sid)),
+    createTopicSkill: async (t, s, sid, rel) => skillResult(() => topics.create(t, s, sid, rel ?? null)),
     generalAnswer: async () => ""
   });
   const ideaExists = db.prepare(`SELECT id FROM ideas WHERE id = ?`).pluck();
@@ -92,10 +92,19 @@ export async function chatRoutes(app: FastifyInstance, opts: { db: Database.Data
     return { session: view(store.getSession(s.id)!), links: store.links(s.id) };
   });
   app.post("/skills/topic", async (request, reply) => {
-    const b = z.object({ topic: z.string().trim().min(3).max(120), seed: z.string().trim().min(3).max(4000), sessionId: Id.nullish() }).safeParse(request.body);
+    const b = z.object({ topic: z.string().trim().min(2).max(120), seed: z.string().trim().min(3).max(4000), sessionId: Id.nullish(), relatedIdeaId: Id.nullish() }).safeParse(request.body);
     if (!b.success) return reply.code(400).send({ error: "Invalid topic skill" });
-    const r = skillResult(() => topics.create(b.data.topic, b.data.seed, b.data.sessionId ?? null));
+    const rel = b.data.relatedIdeaId ?? null;
+    if (rel && (!ideaExists.get(rel) || topics.isAnchor(rel))) return reply.code(404).send({ error: "Related idea not found" });
+    const r = skillResult(() => topics.create(b.data.topic, b.data.seed, b.data.sessionId ?? null, rel));
+    if (r.status === 409 && rel && r.body.skillId) topics.link(r.body.skillId, rel, b.data.sessionId ?? null); // existing topic skill: still link it
     if (r.status === 202 && b.data.sessionId && store.getSession(b.data.sessionId)) store.link(b.data.sessionId, "created_topic_skill", r.body.skillId);
     return reply.code(r.status).send(r.body);
+  });
+  app.get("/ideas/:id/related-skills", async (request, reply) => {
+    const p = z.object({ id: Id }).safeParse(request.params);
+    if (!p.success) return reply.code(400).send({ error: "Invalid request" });
+    if (!ideaExists.get(p.data.id)) return reply.code(404).send({ error: "Idea not found" });
+    return { skills: topics.related(p.data.id) };
   });
 }
