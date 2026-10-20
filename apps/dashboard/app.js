@@ -161,6 +161,7 @@ async function ideaDetail(id) {
     el("h2", {}, idea ? idea.title : id),
     el("div", { class: "card" }, el("div", {}, idea?.content ?? ""), el("div", { class: "muted small" }, `origin ${idea?.origin ?? "?"} · created ${fmtTime(idea?.created_at)}`)),
     skillCard(id),
+    relatedSkillsPanel(id),
     chatPanel(id),
     conversationsPanel(id),
     el("h3", {}, "Evaluation"),
@@ -255,14 +256,14 @@ function chatView(sessionId) {
   function skillDraftCard(p) {
     const note = el("div", {}); const ok = el("button", { onclick: async () => {
       ok.disabled = true;
-      const r = p.mode === "idea" ? await api(`/ideas/${encodeURIComponent(p.ideaId)}/skill`, JSON_POST({})) : await api("/skills/topic", JSON_POST({ topic: p.topic, seed: p.seed, sessionId: sid }));
+      const r = p.mode === "idea" ? await api(`/ideas/${encodeURIComponent(p.ideaId)}/skill`, JSON_POST({})) : await api("/skills/topic", JSON_POST({ topic: p.topic, seed: p.seed, sessionId: sid, ...(p.relatedIdeaId ? { relatedIdeaId: p.relatedIdeaId } : {}) }));
       if (r.status === 202) { if (p.mode === "idea") await linkTo("queued_skill", r.body.skillId); card.replaceChildren(el("div", { class: "notice ok" }, "Deep dive queued: ", el("a", { href: `#/skill/${encodeURIComponent(r.body.skillId)}` }, p.mode === "idea" ? p.ideaTitle : p.topic))); }
       else if (r.status === 409) card.replaceChildren(el("div", { class: "notice warn" }, r.body?.activeJobId ? "A deep dive is already running for that." : "That's already a skill.", r.body?.skillId ? [" ", el("a", { href: `#/skill/${encodeURIComponent(r.body.skillId)}` }, "Open it")] : null));
       else { ok.disabled = false; note.replaceChildren(errorBox(`Could not queue the deep dive (HTTP ${r.status})`)); }
     } }, "Confirm");
-    const card = el("div", { class: "card draft" }, el("strong", {}, p.mode === "idea" ? `Deep dive on this idea: ${p.ideaTitle}` : `New topic skill: ${p.topic}`),
+    const card = el("div", { class: "card draft" }, el("strong", {}, p.mode === "idea" ? `Deep dive on this idea: ${p.ideaTitle}` : `New topic skill: ${p.topic}${p.relatedIdeaTitle ? ` (linked to ${p.relatedIdeaTitle})` : ""}`),
       p.mode === "topic" ? el("div", { class: "small" }, "Seed: ", p.seed) : null,
-      el("div", { class: "muted small" }, p.mode === "idea" ? "Uses the existing “Make this a skill” deep dive." : `Not tied to an idea${p.fit != null ? ` (fit with the open idea ${p.fit} < threshold)` : ""}.`),
+      el("div", { class: "muted small" }, p.mode === "idea" ? "Uses the existing “Make this a skill” deep dive." : p.relatedIdeaTitle ? `Its own deep dive on ${p.topic}, linked to “${p.relatedIdeaTitle}” so it shows up in that idea’s chats and page.` : `Not tied to an idea${p.fit != null ? ` (fit with the open idea ${p.fit} < threshold)` : ""}.`),
       el("div", {}, ok, " ", el("button", { class: "secondary", onclick: () => card.remove() }, "Cancel")), note);
     return card;
   }
@@ -329,6 +330,15 @@ function conversationsPanel(ideaId) {
   return box;
 }
 
+// Topic skills linked to this idea (e.g. "Flutter" for an app idea).
+function relatedSkillsPanel(ideaId) {
+  const box = el("div", {});
+  api(`/ideas/${encodeURIComponent(ideaId)}/related-skills`).then(r => {
+    if (!r.ok || !r.body.skills.length) return;
+    box.replaceChildren(el("div", { class: "card" }, el("strong", {}, "Related skills"), el("ul", {}, ...r.body.skills.map(s => el("li", {}, el("a", { href: `#/skill/${encodeURIComponent(s.id)}` }, s.title), el("span", { class: "muted small" }, ` · ${s.status}`))))));
+  });
+  return box;
+}
 // "Make this a skill" card on the idea page, with live status.
 function skillCard(ideaId) {
   const box = el("div", { class: "card skill-card" }, el("span", { class: "muted" }, "Checking skill…"));
