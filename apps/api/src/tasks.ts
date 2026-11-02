@@ -161,8 +161,10 @@ export type TaskIntent =
   | { kind: "rename"; query: string; title: string };
 
 const clean = (t: string) => t.replace(/[’`]/g, "'").replace(/\s+/g, " ").trim();
-const LEAD = String.raw`^(?:(?:hey |hi |ok(?:ay)? )?bailey[,.!]? )?(?:(?:ok(?:ay)?|so|um|uh|and|also)[,]? )*(?:please |can you |could you |would you )*`;
+const LEAD = String.raw`^(?:(?:hey |hi |ok(?:ay)? )?bailey[,.!]? )?(?:(?:ok(?:ay)?|so|um|uh|and|also)[,]? )*(?:please |can you |could you |would you |will you |i'd like (?:you )?to |i would like (?:you )?to |i want (?:you )?to |i wanna |i'd love (?:you )?to |let's |let me |help me |go ahead and |just |quickly )*`;
 const strip = (s: string) => s.replace(/[\s.!?]+$/, "").replace(/^(?:to |that i |that )/i, "").replace(/\s+(?:please|for me|bailey)$/i, "").trim();
+/** "Call Andrew" -> "call Andrew", but keep acronyms/names like "KDA Chromium upgrade". */
+const lcFirst = (x: string) => /^[A-Z][a-z]/.test(x) ? x.charAt(0).toLowerCase() + x.slice(1) : x;
 const FILLER_ONLY = /^(?:(?:for|to|a|an|the|that|called|me|um+|uh+|like|so|please|it|this|something)[\s,.!?]*)*$/i;
 const NOT_TASK = /^(?:know|understand|learn|figure out|decide|think|ask you|talk|tell you|find out|explain|see|check whether|remember)\b/i;
 
@@ -201,6 +203,14 @@ export function parseTaskIntent(raw: string, now = new Date(), tz = BRAIN_TZ, op
     String.raw`(?:don't let me forget|make sure i (?:remember )?)(?: to)? (.+)$`,
     String.raw`(?:i need to|i have to|i've got to|i gotta|i must|i should) (.+)$`
   ];
+  // Fallback: clearly about adding a task but in a shape the patterns above don't cover ("I'd like to add a task.",
+  // "can we make a new to-do") -> ask for the title instead of falling through to the general LLM.
+  const addFallback = () => {
+    const bare = text.replace(new RegExp(LEAD, "i"), "");
+    if (/^(?:how|what|why|where|when|which|who|do|does|did|is|are|should|can i|could i)\b/i.test(bare)) return null;
+    if (/\b(?:add|create|make|put|new|set up|set|start|log|jot)\b[^.!?]{0,30}\b(?:task|to[- ]?do|reminder)s?\b/i.test(text) && text.split(" ").length <= 12) return { kind: "add", title: "", due: null } as TaskIntent;
+    return null;
+  };
   for (let i = 0; i < addRes.length; i++) {
     if (!(m = R(addRes[i]!).exec(text))) continue;
     let body = ((m[1] ?? "") + (i === 1 ? (m[2] ?? "") : "")).trim();
@@ -211,9 +221,9 @@ export function parseTaskIntent(raw: string, now = new Date(), tz = BRAIN_TZ, op
     if (i === 5 && (NOT_TASK.test(body) || body.split(" ").length > 14)) return null;
     const { title, due } = splitDue(body, now, tz);
     const tt = strip(title).replace(/^(?:for|to|that|called)\s+/i, ""); if (FILLER_ONLY.test(tt)) return { kind: "add", title: "", due }; if (!tt || tt.split(" ").length > 20) return null;
-    return { kind: "add", title: tt.charAt(0).toLowerCase() + tt.slice(1), due };
+    return { kind: "add", title: lcFirst(tt), due };
   }
-  return null;
+  return opts.strict ? null : addFallback();
 }
 
 // ---------- conversation handler (shared by voice and web) ----------
@@ -253,7 +263,7 @@ export function createTaskAgent(store: TaskStore, opts: { now?: () => number; tz
         if (!again || again.kind === "add") {
           const sp = again?.kind === "add" && again.title ? { title: again.title, due: again.due } : splitDue(t, new Date(now()), tz);
           const title = strip(sp.title).replace(/^(?:to|for)\s+/i, ""); const due = sp.due ?? p.due;
-          if (title && !FILLER_ONLY.test(title)) { const task = store.add(title.charAt(0).toLowerCase() + title.slice(1), due, source); return { reply: `Added: ${task.title}${task.due_date ? `, due ${spokenDate(task.due_date, localYMD(new Date(now()), tz))}` : ""}.`, intent: "task_add", taskIds: [task.id] }; }
+          if (title && !FILLER_ONLY.test(title)) { const task = store.add(lcFirst(title), due, source); return { reply: `Added: ${task.title}${task.due_date ? `, due ${spokenDate(task.due_date, localYMD(new Date(now()), tz))}` : ""}.`, intent: "task_add", taskIds: [task.id] }; }
         }
       } else if (p.kind === "delete") {
         if (YES.test(t)) { pending.delete(scope); const task = store.get(p.id); if (!task || task.status === "deleted") return { reply: "That task is already gone.", intent: "task_remove" }; store.update(p.id, { status: "deleted" }); return { reply: `Deleted ${task.title}.`, intent: "task_remove", taskIds: [p.id] }; }
