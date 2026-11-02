@@ -1,5 +1,7 @@
 // M1: read-only system status for the dashboard (GET /system/status). Localhost API only; no secrets:
 // no env values, no process arguments, no tokens; the voice service's status file is re-filtered here too.
+import { createTaskStore } from "./tasks.js";
+import { calendarConfigured } from "./calendar.js";
 import type { FastifyInstance } from "fastify";
 import type Database from "better-sqlite3";
 import { execFile } from "node:child_process";
@@ -150,6 +152,8 @@ export async function systemStatusRoutes(app: FastifyInstance, opts: SystemStatu
       ollama: { loaded: ps, installed: tags },
       voice: voice ?? { error: voiceRaw.ok ? "invalid status file" : /ENOENT/.test(voiceRaw.error) ? "no status file yet (voice service not restarted since M0)" : "voice status file unreadable (partial write?); retrying on next refresh" },
       voiceSummary: { samples: tm.length, medianThinkMs: median(tm.map(t => t.thinkMs ?? NaN)), medianFirstAudioMs: median(tm.map(t => t.firstAudioMs ?? NaN)), medianTotalMs: median(tm.map(t => t.totalMs ?? NaN)) },
+      tasks: await safe(async () => createTaskStore(db).counts()),
+      calendar: { configured: calendarConfigured() },
       db: db_, logs: await safe(() => logInventory(logsDir))
     };
   });
