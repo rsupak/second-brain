@@ -78,3 +78,7 @@ Heltec ESP32-S3 LoRa boards and Arduino Uno Q via serial/USB or HTTP bridge; hom
 3. Mac action allowlist (when ready).
 4. Home gear (when available).
 5. Never-keep memory list.
+
+## Decision log (2026-11-01)
+- **Voice chosen:** Piper `en_GB-vctk-medium`, speaker **p288** (Dublin, female; speaker id 58). Live in the voice service since 2026-11-01 (commit 448c98a). Config: `PIPER_VOICE` / `PIPER_SPEAKER`; fallback = `PIPER_VOICE=~/Projects/voice-tools/voices/en_US-lessac-medium.onnx`. Output resampled 22.05 kHz -> 16 kHz mono for the device.
+- **Briefings:** spoken on the AIPI at **7:00 AM America/Chicago** daily (also shown on the dashboard).
