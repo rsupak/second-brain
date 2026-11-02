@@ -232,10 +232,20 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
   async function finishUtterance() {
     if (busy) return;
     listening = false; busy = true; abortFlag = false;
-    const audio = Buffer.concat(pcm); pcm = []; pcmMs = 0; heardSpeech = false; silentMs = 0;
+    const audio = Buffer.concat(pcm); pcm = []; pcmMs = 0; const hs = heardSpeech; heardSpeech = false; silentMs = 0;
     const t = { start: Date.now(), stt: 0, llm: 0, tts: 0 };
     const listenMs = listenStartAt ? t.start - listenStartAt : 0; firstFrameAt = 0; ds.lastUtteranceAt = t.start;
     const audioMs = Math.round(audio.length / 2 / SAMPLE_RATE * 1000);
+    { // Debug (no secrets): always log level stats; dump WAV to /tmp only when VOICE_DEBUG_DUMP=1.
+      const n = audio.length >> 1; let peak = 0, sq = 0;
+      for (let i = 0; i < n; i++) { const v = audio.readInt16LE(i * 2); sq += v * v; if (Math.abs(v) > peak) peak = Math.abs(v); }
+      log(`utterance stats mode=${mode} audio=${audioMs}ms rms=${n ? Math.round(Math.sqrt(sq / n)) : 0} peak=${peak} heardSpeech=${hs}`);
+      if (process.env.VOICE_DEBUG_DUMP === "1") {
+        const h = Buffer.alloc(44); h.write("RIFF", 0); h.writeUInt32LE(36 + audio.length, 4); h.write("WAVEfmt ", 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+        h.writeUInt32LE(SAMPLE_RATE, 24); h.writeUInt32LE(SAMPLE_RATE * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write("data", 36); h.writeUInt32LE(audio.length, 40);
+        const f = `/tmp/voice-utt-${Date.now()}.wav`; writeFileSync(f, Buffer.concat([h, audio])); log("debug dump", f);
+      }
+    }
     try {
       const gate = audioGate(audio, { rmsThreshold: MIN_RMS, sampleRate: SAMPLE_RATE });
       if (!gate.ok) { log(`ignored before STT: ${gate.reason} (${Math.round(gate.durationMs)}ms, voiced ${gate.voicedMs}ms)`); idle(); return; }
@@ -296,11 +306,12 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
         break;
       case "listen":
         if (msg.state === "start") {
+          log("listen start", msg.mode ?? "manual");
           mode = msg.mode ?? "manual"; listening = true; listenStartAt = Date.now(); ds.listenModes[mode] = (ds.listenModes[mode] ?? 0) + 1; ds.lastHeardAt = Date.now(); writeStatus(); if (!busy) abortFlag = false; pcm = []; pcmMs = 0; heardSpeech = false; silentMs = 0;
           const say = takePending();
           if (say) void announce(say);
         }
-        else if (msg.state === "stop") { if (listening) void finishUtterance(); }
+        else if (msg.state === "stop") { log("listen stop", `listening=${listening} pcmMs=${pcmMs}`); if (listening) void finishUtterance(); }
         else if (msg.state === "detect") {
           log("wake word", msg.text); ds.wakeWord = { text: String(msg.text ?? "").slice(0, 60), at: Date.now() }; writeStatus();
           const say = takePending();
