@@ -1,3 +1,4 @@
+import { withClock, timeFastPath } from "../clock.js";
 // Voice idea exploration: open/confirm/switch an idea, recap, grounded answers, notes, skill, evaluation, close + summary.
 // Pure helpers (parseIntent, rankIdeas, decideMatch, buildContext, groundSummary) are unit-tested; Explorer wires them to the DB.
 import Database from "better-sqlite3";
@@ -155,6 +156,7 @@ export type Reply = { reply: string; emotion: "neutral" | "happy" | "sad"; inten
 export function createExplorer(d: ExplorerDeps) {
   ensureTopicSkillTables(d.db); // skill_idea_links (idempotent)
   const now = d.now ?? Date.now, log = d.log ?? (() => {}), idleMs = d.idleMs ?? IDLE_MS;
+  { const rawLlm = d.llm; d = { ...d, llm: (m, o) => rawLlm(withClock(m, new Date(now())), o) }; } // every prompt knows the local date/time
   const store: ConversationStore = createConversationStore(d.db, now);
   const titleVecCache = new Map<string, number[]>(); const factVecCache = new Map<string, number[]>();
   const h = (s: string) => createHash("sha1").update(s).digest("hex");
@@ -364,6 +366,8 @@ export function createExplorer(d: ExplorerDeps) {
     const t0 = now(); const timings: Record<string, number> = {};
     const s = store.getSession(sessionId)!;
     const done = (reply: string, extra: object = {}) => { store.addTurn(sessionId, "assistant", reply, "web"); timings.total = now() - t0; return { reply, timings, tutor: tutorOf(sessionId), ...extra }; };
+    const fast = timeFastPath(text, new Date(now()));
+    if (fast) { store.addTurn(sessionId, "user", text, "web"); return done(fast, { intent: { intent: "time", topics: [], confidence: 1, clarify: null, via: "regex" } }); }
     const toggle = detectTutorToggle(text);
     if (toggle) {
       store.addTurn(sessionId, "user", text, "web");
@@ -430,6 +434,8 @@ export function createExplorer(d: ExplorerDeps) {
     const t0 = now(); const timings: Record<string, number> = {};
     let sess = store.activeForDevice(deviceId);
     if (sess && now() - sess.last_activity_at > idleMs) { endSession(sess, "timeout"); sess = undefined; }
+    const fast = timeFastPath(text, new Date(now()));
+    if (fast) { timings.total = now() - t0; return { reply: fast, emotion: "neutral", intent: "time", sessionId: sess?.id, ideaId: sess?.idea_id ?? null, timings }; }
     let intent = parseIntent(text);
     const pending: Pending | null = sess?.state ? JSON.parse(sess.state).pending ?? null : null;
     // Navigation turns (open/confirm/recap/close) are not stored: history keeps only the substance of the conversation.

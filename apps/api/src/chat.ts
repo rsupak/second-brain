@@ -1,3 +1,4 @@
+import { clockContext } from "./clock.js";
 import { generateResponse } from "./ai.js";
 import { searchMemories } from "./database.js";
 import {
@@ -78,7 +79,7 @@ export async function chat(
     `;
 
   const response = await generateResponse([
-    { role: "system", content: system },
+    { role: "system", content: system + clockContext() },
     ...history,
     { role: "user", content: message }
   ]);

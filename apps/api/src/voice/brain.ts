@@ -1,3 +1,4 @@
+import { withClock } from "../clock.js";
 import { stripReasoning, capReply } from "./filters.js";
 // Routes a transcript to the Second Brain: idea capture via POST /ideas, otherwise a short answer.
 const CAPTURE_RE = /^\s*(?:(?:hey|ok|okay)[\s,]+)?(?:(?:bailey|baily|bailie|bailee|bayley|baylee|bailey's)[\s,.!]+)?(?:please[\s,]+)?(?:new idea|(?:capture|save|add|record) (?:an |a |a new |new |and (?:a )?new |and you )?idea)\b[\s:,.\-–—]*/i;
@@ -59,7 +60,7 @@ const FALLBACK = "Sorry, I don't have a short answer for that.";
 export async function answer(question: string): Promise<string> {
   const { generateResponse } = await import("../ai.js"); // lazy: opens the inference lock only when needed
   const raw = await generateResponse(
-    [{ role: "system", content: SYSTEM }, { role: "user", content: question }],
+    withClock([{ role: "system" as const, content: SYSTEM }, { role: "user" as const, content: question }]),
     { model: VOICE_MODEL, think: false, temperature: 0.4, numPredict: 150, timeoutMs: 60_000 }
   );
   return cleanForSpeech(raw);
