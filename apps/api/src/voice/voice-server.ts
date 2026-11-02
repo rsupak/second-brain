@@ -11,7 +11,8 @@ import { captureIdea, answer, splitSentences, createSkill, postIdea, createTopic
 import { createExplorer } from "./explore.js";
 import Database from "better-sqlite3";
 import { filterTranscript, audioGate } from "./filters.js";
-import { openSync, writeSync, closeSync, readFileSync, unlinkSync, mkdirSync } from "node:fs";
+import { openSync, writeSync, closeSync, readFileSync, unlinkSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
+import { basename } from "node:path";
 import { dirname, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -32,6 +33,7 @@ const MAX_UTTERANCE_MS = 30_000;
 const MAX_TTS_MS = Number(process.env.VOICE_MAX_TTS_MS ?? 20_000);
 const MIN_RMS = Number(process.env.VOICE_MIN_RMS ?? 400);
 const LOCK_FILE = resolve(process.env.VOICE_LOCK_FILE ?? "logs/voice.pid");
+const STATUS_FILE = resolve(process.env.VOICE_STATUS_FILE ?? "logs/voice-status.json");
 
 if (TOKEN.length < 16) { console.error("[voice] VOICE_TOKEN must be set (>=16 chars)"); process.exit(1); }
 if (ALLOWED.size === 0) { console.error("[voice] VOICE_ALLOWED_DEVICES must list device MACs"); process.exit(1); }
@@ -70,6 +72,36 @@ const deviceOk = (id: string | undefined) => !!id && ALLOWED.has(id.toLowerCase(
 
 const whisper = new Whisper();
 
+// ---------- status file for the dashboard (logs/voice-status.json) ----------
+// Secret-free by construction: no token, no Wi-Fi/IP/MAC details beyond a masked device id; only allowlisted firmware fields.
+export const maskId = (id: string) => id.length > 5 ? `…${id.slice(-5)}` : id;
+interface DeviceStatus {
+  id: string; connected: boolean; sessions: number; connectedAt?: number; disconnectedAt?: number; lastHeardAt?: number; lastUtteranceAt?: number;
+  wakeWord?: { text: string; at: number }; firmware?: Record<string, unknown>; hello?: Record<string, unknown>; mcp?: { requested: boolean; serverInfo?: unknown; tools?: { name: string; description: string }[]; error?: string };
+  lastAbort?: { reason: string; at: number }; listenModes: Record<string, number>;
+}
+const status = {
+  pid: process.pid, startedAt: Date.now(), enginesWarmMs: null as number | null,
+  voiceModel: VOICE_MODEL,
+  whisperModel: basename(process.env.WHISPER_MODEL ?? "ggml-small.en-q5_1.bin"),
+  piperVoice: basename(process.env.PIPER_VOICE ?? "en_US-lessac-medium.onnx"),
+  devices: {} as Record<string, DeviceStatus>,
+  timings: [] as Record<string, unknown>[],
+  updatedAt: Date.now()
+};
+let statusTimer: NodeJS.Timeout | null = null;
+function writeStatus(now = false) {
+  const flush = () => { statusTimer = null; status.updatedAt = Date.now();
+    try { const tmp = `${STATUS_FILE}.tmp`; writeFileSync(tmp, JSON.stringify(status, null, 1)); renameSync(tmp, STATUS_FILE); } catch (e) { log("status write failed", e); } };
+  if (now) { if (statusTimer) clearTimeout(statusTimer); flush(); return; }
+  if (!statusTimer) statusTimer = setTimeout(flush, 2000);
+}
+function dev(deviceId: string): DeviceStatus {
+  const k = maskId(deviceId.toLowerCase());
+  return status.devices[k] ??= { id: k, connected: false, sessions: 0, listenModes: {} };
+}
+const pick = (o: any, keys: string[]) => { const r: Record<string, unknown> = {}; for (const k of keys) if (o && o[k] != null && typeof o[k] !== "object") r[k] = o[k]; return r; };
+
 // Local admin trigger: active sessions + one pending announcement delivered on the next session.
 interface ActiveSession { deviceId: string; announce(text: string): Promise<boolean> }
 const sessions = new Map<string, ActiveSession>();
@@ -92,7 +124,12 @@ async function handleOta(req: IncomingMessage, res: ServerResponse) {
     return;
   }
   let current = "0.0.0";
-  try { current = JSON.parse(body)?.application?.version ?? current; } catch {}
+  try {
+    const b = JSON.parse(body); current = b?.application?.version ?? current;
+    dev(deviceId!).firmware = { ...pick(b?.application, ["name", "version", "idf_version", "compile_time"]), ...pick(b?.board, ["type", "name"]),
+      ...pick(b, ["chip_model_name", "flash_size", "language"]), userAgent: String(req.headers["user-agent"] ?? "").slice(0, 120), at: Date.now() };
+    writeStatus();
+  } catch {}
   const now = Date.now();
   const payload = {
     server_time: { timestamp: now, timezone_offset: -new Date().getTimezoneOffset() },
@@ -153,6 +190,8 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
   let busy = false;
   let abortFlag = false;
   log("connected", deviceId, clientId, sessionId);
+  const ds = dev(deviceId); ds.connected = true; ds.sessions++; ds.connectedAt = Date.now(); writeStatus();
+  let listenStartAt = 0, firstFrameAt = 0;
   const announce = async (text: string): Promise<boolean> => {
     if (busy || ws.readyState !== ws.OPEN) return false;
     busy = true; listening = false; abortFlag = false; pcm = []; pcmMs = 0;
@@ -171,6 +210,7 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
       const audio = await piper.synthesize(sentence);
       const frames = encodeOpusFrames(audio);
       send({ type: "tts", state: "sentence_start", text: sentence });
+      if (!firstFrameAt && frames.length) firstFrameAt = Date.now();
       // Pace roughly in real time with a small lead so the device's decode queue doesn't overflow.
       const start = Date.now();
       for (let i = 0; i < frames.length; i++) {
@@ -194,6 +234,8 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
     listening = false; busy = true; abortFlag = false;
     const audio = Buffer.concat(pcm); pcm = []; pcmMs = 0; heardSpeech = false; silentMs = 0;
     const t = { start: Date.now(), stt: 0, llm: 0, tts: 0 };
+    const listenMs = listenStartAt ? t.start - listenStartAt : 0; firstFrameAt = 0; ds.lastUtteranceAt = t.start;
+    const audioMs = Math.round(audio.length / 2 / SAMPLE_RATE * 1000);
     try {
       const gate = audioGate(audio, { rmsThreshold: MIN_RMS, sampleRate: SAMPLE_RATE });
       if (!gate.ok) { log(`ignored before STT: ${gate.reason} (${Math.round(gate.durationMs)}ms, voiced ${gate.voicedMs}ms)`); idle(); return; }
@@ -211,7 +253,11 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
       t.llm = Date.now() - t1;
       send({ type: "llm", emotion, text: emotion === "happy" ? "😊" : emotion === "sad" ? "😔" : "🙂" });
       t.tts = await speak(reply);
-      log(`timing stt=${t.stt}ms brain=${t.llm}ms tts=${t.tts}ms total=${Date.now() - t.start}ms`, JSON.stringify({ text, reply }));
+      const total = Date.now() - t.start, firstAudio = firstFrameAt ? firstFrameAt - t.start : null;
+      // Per-stage: listen = listen start -> end of utterance (includes the 800 ms VAD tail in auto mode); think = STT + brain; speak = TTS incl. real-time playback.
+      log(`timing listen=${listenMs}ms audio=${audioMs}ms stt=${t.stt}ms brain=${t.llm}ms think=${t.stt + t.llm}ms first_audio=${firstAudio ?? "-"}ms tts=${t.tts}ms total=${total}ms intent=${out.intent}`, JSON.stringify({ text, reply }));
+      status.timings.unshift({ at: t.start, intent: out.intent, mode, listenMs, audioMs, sttMs: t.stt, brainMs: t.llm, thinkMs: t.stt + t.llm, firstAudioMs: firstAudio, speakMs: t.tts, totalMs: total, aborted: abortFlag });
+      status.timings.length = Math.min(status.timings.length, 30); writeStatus();
     } catch (e) {
       log("pipeline error", e);
       try { await speak("Sorry, something went wrong."); } catch {}
@@ -223,7 +269,7 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
       if (!helloDone || !listening || busy) return;
       let frame: Buffer;
       try { frame = decoder.decode(data as Buffer); } catch { return; }
-      pcm.push(frame); pcmMs += FRAME_MS;
+      pcm.push(frame); pcmMs += FRAME_MS; ds.lastHeardAt = Date.now(); writeStatus();
       // Simple energy VAD for "auto"/"realtime" mode: end after 800 ms of silence following speech.
       if (mode !== "manual") {
         if (rms(frame) > 500) { heardSpeech = true; silentMs = 0; } else if (heardSpeech) silentMs += FRAME_MS;
@@ -238,27 +284,43 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
       case "hello":
         if (msg.transport && msg.transport !== "websocket") { ws.close(1002, "transport"); return; }
         helloDone = true;
+        ds.hello = { version: msg.version ?? null, transport: msg.transport ?? null, features: msg.features ?? null, audio_params: msg.audio_params ?? null, at: Date.now() };
+        log("hello", JSON.stringify(ds.hello)); writeStatus();
         send({ type: "hello", transport: "websocket", audio_params: { format: "opus", sample_rate: SAMPLE_RATE, channels: 1, frame_duration: FRAME_MS } });
+        // Read-only capability discovery: MCP initialize + tools/list (never tools/call). Lets the dashboard show what the firmware exposes.
+        if (msg.features?.mcp && process.env.VOICE_MCP_DISCOVERY !== "0") {
+          ds.mcp = { requested: true };
+          send({ type: "mcp", payload: { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {} } } });
+          send({ type: "mcp", payload: { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} } });
+        }
         break;
       case "listen":
         if (msg.state === "start") {
-          mode = msg.mode ?? "manual"; listening = true; if (!busy) abortFlag = false; pcm = []; pcmMs = 0; heardSpeech = false; silentMs = 0;
+          mode = msg.mode ?? "manual"; listening = true; listenStartAt = Date.now(); ds.listenModes[mode] = (ds.listenModes[mode] ?? 0) + 1; ds.lastHeardAt = Date.now(); writeStatus(); if (!busy) abortFlag = false; pcm = []; pcmMs = 0; heardSpeech = false; silentMs = 0;
           const say = takePending();
           if (say) void announce(say);
         }
         else if (msg.state === "stop") { if (listening) void finishUtterance(); }
         else if (msg.state === "detect") {
-          log("wake word", msg.text);
+          log("wake word", msg.text); ds.wakeWord = { text: String(msg.text ?? "").slice(0, 60), at: Date.now() }; writeStatus();
           const say = takePending();
           if (say) void announce(say);
         }
         break;
-      case "abort": abortFlag = true; log("abort", msg.reason); break;
-      case "mcp": break; // device tool discovery; not used yet
+      case "abort": abortFlag = true; log("abort", msg.reason); ds.lastAbort = { reason: String(msg.reason ?? ""), at: Date.now() }; writeStatus(); break;
+      case "mcp": { // replies to our read-only discovery requests; tools are listed, never called
+        const p = msg.payload ?? {};
+        ds.mcp ??= { requested: false };
+        if (p.error) ds.mcp.error = String(p.error?.message ?? JSON.stringify(p.error)).slice(0, 200);
+        if (p.id === 1 && p.result) ds.mcp.serverInfo = p.result.serverInfo ?? null;
+        if (p.id === 2 && Array.isArray(p.result?.tools)) ds.mcp.tools = p.result.tools.slice(0, 50).map((x: any) => ({ name: String(x.name ?? "").slice(0, 80), description: String(x.description ?? "").slice(0, 200) }));
+        log("mcp", JSON.stringify({ id: p.id ?? null, method: p.method ?? null, tools: ds.mcp.tools?.map(x => x.name) ?? null, error: ds.mcp.error ?? null }));
+        writeStatus(); break;
+      }
       default: log("unhandled message type", msg.type);
     }
   });
-  ws.on("close", () => { sessions.delete(sessionId); abortFlag = true; decoder.delete(); log("disconnected", deviceId); });
+  ws.on("close", () => { ds.connected = [...sessions.values()].some(x => x !== sessions.get(sessionId) && x.deviceId === deviceId); ds.disconnectedAt = Date.now(); writeStatus(true); sessions.delete(sessionId); abortFlag = true; decoder.delete(); log("disconnected", deviceId); });
   ws.on("error", e => log("ws error", e.message));
 }
 
@@ -283,7 +345,7 @@ async function main() {
   log("starting speech engines (whisper-server + piper)...");
   const t0 = Date.now();
   await Promise.all([whisper.start(), piper.start()]);
-  log(`engines warm in ${Date.now() - t0}ms`);
+  log(`engines warm in ${Date.now() - t0}ms`); status.enginesWarmMs = Date.now() - t0; writeStatus(true);
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log(`admin trigger on http://127.0.0.1:${ADMIN_PORT}/admin/say`));
   http.listen(PORT, HOST, () => log(`listening on http://${HOST}:${PORT} (OTA /xiaozhi/ota/, WS ${PUBLIC_WS})`));
 }
