@@ -208,7 +208,10 @@ async function main() {
   }
 
   // ---------- TTS duration cap (admin announce of a very long text) ----------
-  {
+  // Safety: the admin port must be named explicitly (VOICE_SIM_ADMIN_PORT). Defaulting to 8001 would hit the REAL
+  // voice service when the sim targets a test instance, and queue speech for the real device.
+  if (!process.env.VOICE_SIM_ADMIN_PORT) console.log("SKIP [tts cap] set VOICE_SIM_ADMIN_PORT to the admin port of the instance under test");
+  else {
     const capMs = Number(process.env.VOICE_SIM_MAX_TTS_MS ?? 20000);
     const dec = createOpusDecoder(); const audio: Buffer[] = [];
     const done = new Promise<void>(resolve => ws.on("message", function onMsg(data, bin) {
@@ -216,7 +219,7 @@ async function main() {
       const m = JSON.parse(data.toString()); if (m.type === "tts" && m.state === "stop") { ws.off("message", onMsg); resolve(); }
     }));
     const longText = Array.from({ length: 12 }, (_, i) => `This is test sentence number ${i + 1}, which is here only to make the announcement much longer than the cap.`).join(" ").slice(0, 500);
-    const res = await fetch(BASE.replace(/:\d+$/, ":" + (process.env.VOICE_ADMIN_PORT ?? "8001")).replace(/\/\/[^:/]+/, "//127.0.0.1") + "/admin/say",
+    const res = await fetch(BASE.replace(/:\d+$/, ":" + process.env.VOICE_SIM_ADMIN_PORT).replace(/\/\/[^:/]+/, "//127.0.0.1") + "/admin/say",
       { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ text: longText }) });
     await done; dec.delete();
     const secs = Buffer.concat(audio).length / 32000;
