@@ -25,6 +25,7 @@ const SIM_ENV = { ...process.env, BRAIN_DB: SIM_DB, VOICE_PORT: String(SIM_PORT)
   WHISPER_PORT: "8278", VOICE_API_URL: `http://127.0.0.1:${SIM_API}`, PORT: String(SIM_API), VOICE_LOCK_FILE: join(SIM_DIR, "voice.pid"), VOICE_STATUS_FILE: join(SIM_DIR, "voice-status.json") };
 process.env.VOICE_SIM_ADMIN_PORT = String(SIM_ADMIN);
 const BASE = `http://127.0.0.1:${SIM_PORT}`;
+let serverOut = "";
 let server: ReturnType<typeof spawn> | undefined, api: ReturnType<typeof spawn> | undefined;
 async function bootServer() {
   for (const port of [SIM_PORT, SIM_API]) if (await fetch(`http://127.0.0.1:${port}/health`).then(() => true, () => false)) throw new Error(`port ${port} already in use`);
@@ -33,7 +34,7 @@ async function bootServer() {
   for (let i = 0; i < 60 && !(await fetch(`http://127.0.0.1:${SIM_API}/health`).then(r => r.ok, () => false)); i++) await new Promise(r => setTimeout(r, 1000));
   if (!(await fetch(`http://127.0.0.1:${SIM_API}/health`).then(r => r.ok, () => false))) throw new Error("test API did not start");
   server = spawn("node_modules/.bin/tsx", ["apps/api/src/voice/voice-server.ts"], { env: SIM_ENV, stdio: ["ignore", "pipe", "pipe"] });
-  let out = ""; server.stdout!.on("data", d => out += d); server.stderr!.on("data", d => out += d);
+  let out = ""; server.stdout!.on("data", d => { out += d; serverOut += d; }); server.stderr!.on("data", d => { out += d; serverOut += d; });
   for (let i = 0; i < 120; i++) {
     if (/listening on/.test(out)) { console.log(`test instance up on ${BASE} (DB copy ${SIM_DB})`); return; }
     if (server.exitCode !== null) break; await new Promise(r => setTimeout(r, 1000));
@@ -68,7 +69,8 @@ function connect(headers: Record<string, string>): Promise<{ ws?: WebSocket; sta
 
 async function utterance(ws: WebSocket, text: string | Buffer, timeoutMs = 240_000) {
   const pcm = typeof text === "string" ? speechPcm(text) : text;
-  const frames = encodeOpusFrames(Buffer.concat([pcm, Buffer.alloc(16000 * 2 * 0.3)]));
+  // 0.5 s lead-in silence: a person reacting after a reply; keeps speech outside the 400 ms echo guard window.
+  const frames = encodeOpusFrames(Buffer.concat([Buffer.alloc(16000 * 2 * 0.5), pcm, Buffer.alloc(16000 * 2 * 0.3)]));
   const msgs: any[] = []; const audio: Buffer[] = [];
   const dec = createOpusDecoder();
   let firstAudioAt = 0, sttAt = 0, llmAt = 0;
@@ -221,6 +223,24 @@ async function main() {
   {
     const r = await utterance(ws, "What time is it?", 60_000);
     check("[noise] next turn after ignored noise is answered", r.msgs.some(m => m.type === "stt") && r.out.length > 0, r.msgs.filter(m => m.type === "stt").map(m => m.text).join());
+  }
+
+  // ---------- echo guard: loud audio right after a spoken reply is dropped ----------
+  {
+    const r = await utterance(ws, "What time is it?", 60_000);
+    check("[echo] spoken reply before the guard test", r.out.length > 0);
+    const burst = Buffer.alloc(16000 * 2 * 0.3); for (let i = 0; i < burst.length / 2; i++) burst.writeInt16LE(i % 20 < 10 ? 30000 : -30000, i * 2);
+    const mark = serverOut.length;
+    const stopped = new Promise<void>(res => ws.on("message", function f(d, bin) { if (!bin && JSON.parse(d.toString()).type === "tts" && JSON.parse(d.toString()).state === "stop") { ws.off("message", f); res(); } }));
+    ws.send(JSON.stringify({ type: "listen", state: "start", mode: "manual" })); // within the window: echo-like burst, then silence
+    for (const f of encodeOpusFrames(Buffer.concat([burst, Buffer.alloc(16000 * 2 * 0.6)]))) { ws.send(f); await new Promise(x => setTimeout(x, FRAME_MS)); }
+    ws.send(JSON.stringify({ type: "listen", state: "stop" }));
+    await Promise.race([stopped, new Promise(x => setTimeout(x, 20_000))]);
+    await new Promise(x => setTimeout(x, 300));
+    const m = /utterance stats mode=manual echo_dropped=(\d+) audio=(\d+)ms rms=(\d+) peak=(\d+)/.exec(serverOut.slice(mark));
+    check("[echo] frames inside VOICE_ECHO_GUARD_MS dropped (burst never reaches STT)", !!m && Number(m[1]) >= 5 && Number(m[4]) < 20000, m ? m[0] : serverOut.slice(mark).split("\n").filter(l => !/token/i.test(l)).slice(-4).join(" | "));
+    const r2 = await utterance(ws, "What day is it?", 60_000);
+    check("[echo] next normal turn after the guard is heard", r2.msgs.some(x => x.type === "stt"), r2.msgs.filter(x => x.type === "stt").map(x => x.text).join());
   }
 
   // ---------- abort: frames stop immediately ----------
