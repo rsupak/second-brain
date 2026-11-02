@@ -58,9 +58,15 @@ start() {
     if launchctl print "$DOMAIN/$l" >/dev/null 2>&1; then echo "$l already loaded"; else launchctl bootstrap "$DOMAIN" "$AGENTS/$l.plist" && echo "started $l"; fi
   done
 }
+wait_unloaded() { # bootout can return before launchd removes the job; wait (max STOP_WAIT_S, default 90 s)
+  local i=0 max=${STOP_WAIT_S:-90}
+  while launchctl print "$DOMAIN/$1" >/dev/null 2>&1; do
+    i=$((i+1)); [ "$i" -gt $((max*2)) ] && { echo "$1 still loaded after ${max}s" >&2; return 1; }; sleep 0.5
+  done
+}
 stop() { # bootout sends SIGTERM; workers finish their current job then exit; voice stops whisper/piper first
   for s in "${SERVICES[@]}"; do l=${s%%:*}
-    if launchctl print "$DOMAIN/$l" >/dev/null 2>&1; then launchctl bootout "$DOMAIN/$l" && echo "stopped $l"; else echo "$l not loaded"; fi
+    if launchctl print "$DOMAIN/$l" >/dev/null 2>&1; then launchctl bootout "$DOMAIN/$l" || true; wait_unloaded "$l" && echo "stopped $l"; else echo "$l not loaded"; fi
   done
 }
 status() {
@@ -77,7 +83,7 @@ if [ -n "${2:-}" ]; then
   SERVICES=("${match[@]}")
 fi
 case "${1:-status}" in
-  install) install ;; start) start ;; stop) stop ;; restart) stop; sleep 2; start ;; status) status ;;
+  install) install ;; start) start ;; stop) stop ;; restart) stop && start ;; status) status ;;
   rotate) cd "$ROOT" && "$ROOT/node_modules/.bin/tsx" apps/api/src/log-rotate.ts ;;
   uninstall) stop; for s in "${SERVICES[@]}"; do rm -f "$AGENTS/${s%%:*}.plist"; done; echo "plists removed" ;;
   *) echo "Usage: $0 install|start|stop|restart|status|rotate|uninstall"; exit 2 ;;
