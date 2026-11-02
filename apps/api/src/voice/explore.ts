@@ -10,6 +10,8 @@ import { ensureTopicSkillTables } from "../topic-skills.js";
 import { detectTutorToggle, linkedSkills, skillFacts, tutorSystem, finishTutor, stripFooters, stripCode, TUTOR_MODEL, TUTOR_NUM_CTX, TUTOR_NUM_PREDICT, type TutorState, type TutorFact } from "./tutor.js";
 import { createConversationStore, loadIdeaVectors, ensureIdeaEmbeddings, IDLE_MS, type ConversationStore, type Session, type Turn } from "../conversations.js";
 import { cosine, fromBlob } from "../research.js";
+import { createTaskStore, createTaskAgent, type TaskStore } from "../tasks.js";
+import { createCalendar, calendarConfigured, calendarTurn } from "../calendar.js";
 
 export type Intent =
   | { kind: "capture"; content: string }
@@ -131,6 +133,8 @@ export type ExplorerDeps = {
   createTopicSkill: (topic: string, seed: string, sessionId: string | null, relatedIdeaId?: string | null) => Promise<{ status: number; body: any }>;
   generalAnswer: (q: string) => Promise<string>;
   now?: () => number; log?: (...a: unknown[]) => void; idleMs?: number;
+  /** Read-only calendar (null = not configured). Default: created when GOOGLE_FAMILY_ICS_URL is set. */
+  calendar?: ReturnType<typeof createCalendar> | null;
 };
 type Pending = { kind: "confirm" | "choose"; candidates: Array<{ id: string; title: string }> }
   | { kind: "save_idea"; draft: IdeaDraft } | { kind: "save_skill"; proposal: SkillProposal; proposals?: SkillProposal[] };
@@ -158,6 +162,9 @@ export function createExplorer(d: ExplorerDeps) {
   const now = d.now ?? Date.now, log = d.log ?? (() => {}), idleMs = d.idleMs ?? IDLE_MS;
   { const rawLlm = d.llm; d = { ...d, llm: (m, o) => rawLlm(withClock(m, new Date(now())), o) }; } // every prompt knows the local date/time
   const store: ConversationStore = createConversationStore(d.db, now);
+  const taskStore: TaskStore = createTaskStore(d.db, now); // creates the tasks table if missing (additive)
+  const tasks = createTaskAgent(taskStore, { now });
+  const calendar = d.calendar !== undefined ? d.calendar : calendarConfigured() ? createCalendar({ now, log }) : null;
   const titleVecCache = new Map<string, number[]>(); const factVecCache = new Map<string, number[]>();
   const h = (s: string) => createHash("sha1").update(s).digest("hex");
   const pendingSummaries = new Set<Promise<unknown>>();
@@ -376,6 +383,12 @@ export function createExplorer(d: ExplorerDeps) {
         : was ? "Tutor mode is off. I'm back to normal chat." : "Tutor mode wasn't on.", { intent: { intent: "tutor_toggle", topics: t.stack.map(n => ({ name: n, note: null })), confidence: 1, clarify: null, via: "regex" } });
     }
     const tutor = tutorOf(sessionId);
+    if (!/```/.test(text) && text.length < 400) {
+      const tr = tasks.handle("web:" + sessionId, text, "web", { strict: !!tutor?.on });
+      if (tr) { store.addTurn(sessionId, "user", text, "web"); return done(tr.reply, { intent: { intent: tr.intent, topics: [], confidence: 1, clarify: null, via: "regex" }, tasks: tr.taskIds ?? [] }); }
+      const cr = await calendarTurn(text, calendar, new Date(now()));
+      if (cr) { store.addTurn(sessionId, "user", text, "web"); return done(cr.reply, { intent: { intent: "calendar", topics: [], confidence: 1, clarify: null, via: "regex" } }); }
+    }
     const codey = /```|\n\s*[}\]);]\s*\n/.test(text) || text.length > 1500; // pasted code is never an action request
     const intent: Intent = codey ? ({ kind: "question", text } as Intent) : parseIntent(text);
     const t9 = now(); const act: Classified = codey ? { intent: "none", topics: [], confidence: 1, clarify: null, via: "regex" } : await detectAction(sessionId, text, intent); timings.intent = now() - t9;
@@ -444,6 +457,12 @@ export function createExplorer(d: ExplorerDeps) {
       if (s && !NAV.has(r.intent)) { store.addTurn(s.id, "user", userText, "voice"); store.addTurn(s.id, "assistant", r.reply, "voice"); }
       timings.total = now() - t0; return { ...r, sessionId: s?.id, ideaId: s ? store.getSession(s.id)?.idea_id ?? null : null, timings };
     };
+    { // tasks + calendar: deterministic, before the idea/skill flows (a pending idea/skill question wins only for yes/no)
+      const tr = pending && (pending.kind === "save_idea" || pending.kind === "save_skill") && /^(yes|yeah|yep|sure|ok|okay|no|nope|nah|cancel)\b/i.test(text.trim()) ? null : tasks.handle("voice:" + deviceId, text, "voice");
+      if (tr) return record(sess, { reply: tr.reply, emotion: tr.intent === "task_complete" ? "happy" : "neutral", intent: tr.intent });
+      const cr = await calendarTurn(text, calendar, new Date(now()));
+      if (cr) return record(sess, { reply: cr.reply, emotion: "neutral", intent: cr.intent });
+    }
 
     if (intent.kind === "capture") {
       try { const r = await d.captureIdea(intent.content); return record(sess, { reply: `Got it. I saved your idea: ${r.title}.`, emotion: "happy", intent: "capture" }); }
@@ -570,6 +589,6 @@ export function createExplorer(d: ExplorerDeps) {
     return record(active, { reply: g.text || "Sorry, I don't have a short answer for that.", emotion: "neutral", intent: "grounded" });
   }
 
-  return { setTutor, tutorOf, handle, sweepIdle, summarize, recap, match, loadContext, store, draftIdea, proposeSkill, confirmIdea, confirmSkill, webMessage, closeSession, flush: () => Promise.all([...pendingSummaries]) };
+  return { tasks, taskStore, calendar, setTutor, tutorOf, handle, sweepIdle, summarize, recap, match, loadContext, store, draftIdea, proposeSkill, confirmIdea, confirmSkill, webMessage, closeSession, flush: () => Promise.all([...pendingSummaries]) };
 }
 export type Explorer = ReturnType<typeof createExplorer>;
