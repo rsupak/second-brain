@@ -101,6 +101,16 @@ check("capability guard: real refusal replaced", capabilityGuard("I cannot save 
 check("capability guard: other denials", capabilityGuard("I do not have access to your personal task lists.").replaced && capabilityGuard("Sorry, I'm not able to set reminders.").replaced);
 check("capability guard: leaves unrelated replies", !capabilityGuard("A task queue lets workers process jobs in order.").replaced && !capabilityGuard("I can't find much about Gantt charts or task estimation.").replaced && !capabilityGuard("I cannot browse the web.").replaced);
 
+// ---- 4:36 PM CST AIPI transcripts ("I'd like to / I would like to" preambles fell through to the general LLM) ----
+r = say("I'd like to add a task."); check("real: 'I'd like to add a task.' asks", r?.reply === "Sure. What's the task?", r?.reply);
+r = say("KDA Chromium Upgrade"); check("real: follow-up keeps acronym casing", r?.reply === "Added: KDA Chromium Upgrade.", r?.reply);
+r = say("I would like to add a task to create a user story for KDA support for Chromium 124.");
+check("real: 'I would like to add a task to …' added", r?.reply === "Added: create a user story for KDA support for Chromium 124.", r?.reply);
+for (const [s1, title] of [["I want to add milk to my list", "milk"], ["I'd like you to add a task to call Andrew", "call Andrew"], ["let's add a task to call Andrew", "call Andrew"], ["go ahead and add call Andrew to my to-do list", "call Andrew"]] as const) { const g = I(s1); check(`preamble: ${s1}`, g?.kind === "add" && (g as any).title === title, g); }
+check("fallback: vague add asks", I("can we make a new to-do")?.kind === "add" && (I("can we make a new to-do") as any).title === "");
+for (const s1 of ["I want to learn Flutter", "Create a user story for the KDA Chromium upgrade.", "I'd like to remember that Sam likes tulips", "tell me about reminder apps", "How do I add a task?", "That's what I want to name the task."]) check(`not an add: ${s1}`, I(s1)?.kind !== "add" || (I(s1) as any).title === "" && false, I(s1));
+check("strict (tutor) mode: no vague-add fallback", I("I'd like to add a task", { strict: true }) === null || (I("I'd like to add a task", { strict: true }) as any)?.title === "");
+
 // ---- briefing hook ----
 store.add("old overdue thing", "2026-10-30", "test");
 const b = T.briefingTasks(store, new Date(clock), "America/Chicago");

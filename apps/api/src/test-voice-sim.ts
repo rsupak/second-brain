@@ -211,6 +211,26 @@ async function main() {
     console.log("TRANSCRIPT\n  " + transcript.join("\n  ") + `\n  [summary] ${summary}`);
   }
 
+  // ---------- tasks by voice: the exact failing AIPI transcripts (voice.log Nov 2, 3:28 PM and 4:36 PM CST) ----------
+  {
+    const Database = (await import("better-sqlite3")).default;
+    const tdb = new Database(SIM_DB, { readonly: true });
+    const rows = () => tdb.prepare(`SELECT title, due_date, source, status FROM tasks WHERE source = 'voice' AND status = 'open' ORDER BY created_at, rowid`).all() as any[];
+    const before = (() => { try { return rows().length; } catch { return 0; } })();
+    const tturn = async (text: string) => { const r = await utterance(ws, text); return { stt: r.msgs.find(m => m.type === "stt")?.text ?? "", said: r.msgs.filter(m => m.type === "tts" && m.state === "sentence_start").map(m => m.text).join(" ") }; };
+    const t1 = await tturn("I'd like to add a task.");
+    check("[tasks] 'I'd like to add a task.' asks for the task", t1.said === "Sure. What's the task?", JSON.stringify(t1));
+    const t2 = await tturn("KDA Chromium Upgrade");
+    check("[tasks] follow-up title is added", /^Added: .*chromium upgrade\.$/i.test(t2.said), JSON.stringify(t2));
+    const t3 = await tturn("I would like to add a task to create a user story for KDA support for Chromium 124.");
+    check("[tasks] 'I would like to add a task to …' added", /^Added: create a user story for .*chromium 124\.$/i.test(t3.said), JSON.stringify(t3));
+    const t4 = await tturn("Hey Bailey, can you add a task for calling Andrew?");
+    check("[tasks] 'can you add a task for calling Andrew?' added", /^Added: calling Andrew\.$/i.test(t4.said), JSON.stringify(t4));
+    const after = rows();
+    check("[tasks] rows written to the tasks table (DB copy)", after.length - before === 3 && /chromium upgrade/i.test(after[after.length - 3]?.title) && /chromium 124/i.test(after[after.length - 2]?.title) && /andrew/i.test(after[after.length - 1]?.title), JSON.stringify(after.slice(before)));
+    tdb.close();
+  }
+
   // ---------- noise: must be ignored without speaking ----------
   const quiet = Buffer.alloc(16000 * 2 * 1.5); for (let i = 0; i < quiet.length / 2; i++) quiet.writeInt16LE(Math.round((Math.random() - 0.5) * 200), i * 2);
   for (const [label, input] of [["low-energy noise", quiet], ["whisper hallucination 'Thank you.'", "Thank you."]] as const) {
