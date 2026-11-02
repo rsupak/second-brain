@@ -12,7 +12,7 @@ Status: **M0 and M1 built** (2026-11-01). M2–M6 are planned only. Constraints 
 | Persona | Name **Bailey**, tone of an **Irish woman** (personality prompt + Irish-accented local voice) | M3 |
 | Mac actions | Not defined yet; no allowlist until he defines one | M5 |
 | Home gear | None available yet | M6 |
-| Irish voice | **A/B listening approved** (2026-11-01): samples in `~/Projects/voice-tools/samples/irish/` (vctk p283, p288, p295, p340, p266, p313, p238, p261, p293, p351 + lessac); choice pending | M3 |
+| Irish voice | **Chosen: vctk p288 (Dublin), live 2026-11-01** — samples in `~/Projects/voice-tools/samples/irish/` | M3 |
 | Briefing delivery | **Spoken on the AIPI: yes** (plus dashboard) | M4 |
 
 ## M0 – Hardening (done)
