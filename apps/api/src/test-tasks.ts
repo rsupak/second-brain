@@ -83,6 +83,24 @@ say("delete the milk task"); clock += 3 * 60_000; r = say("yes"); check("stale c
 check("scopes are separate", agent.handle("web:s1", "yes", "web") === null);
 check("remember stays memory (not a task)", say("remember that the plumber is Joe") === null);
 
+// ---- real failing transcripts from the AIPI (voice.log, Nov 2 2026 3:28 PM CST) + natural phrasings ----
+const real1 = "Hey Bailey, can you add a task for calling Andrew?";
+check("real transcript parses as add", JSON.stringify(I(real1)) === JSON.stringify({ kind: "add", title: "calling Andrew", due: null }), I(real1));
+r = say("Can you add a task for"); check("cut-short 'add a task for' asks instead of adding 'for'", r?.reply === "Sure. What's the task?" && !store.list("open").some(t => t.title === "for"), r?.reply);
+r = say("calling Andrew tomorrow"); check("follow-up answer becomes the task", r?.reply === "Added: calling Andrew, due tomorrow.", r?.reply);
+r = say("can you add a task"); r = say("never mind"); check("title question can be cancelled", r?.reply === "Okay, never mind.");
+const phr: Array<[string, string, string | null]> = [
+  ["can you add call Andrew to my to-do list", "call Andrew", null], ["add to my to-do list call Andrew", "call Andrew", null], ["add a to do call Andrew", "call Andrew", null],
+  ["create a task to call Andrew", "call Andrew", null], ["Bailey, new task: call Andrew", "call Andrew", null], ["put call Andrew on my list", "call Andrew", null],
+  ["Hey Bailey, remind me to call Andrew.", "call Andrew", null], ["Could you put milk on my list?", "milk", null], ["set a reminder to call Andrew on Friday", "call Andrew", "2026-11-06"],
+  ["Hi Bailey, could you create a new task called call Andrew tomorrow?", "call Andrew", "2026-11-03"], ["okay Bailey please add a task to call Andrew", "call Andrew", null]];
+for (const [s1, title, due] of phr) { const g = I(s1); check(`phrasing: ${s1}`, g?.kind === "add" && (g as any).title === title && (g as any).due === due, g); }
+for (const s1 of ["How do I add a task?", "Can I add a task?", "I need to call Andrew?", "what is a to do list app?"]) check(`question, not add: ${s1}`, I(s1)?.kind !== "add", I(s1));
+const { capabilityGuard } = await import("./voice/intent.js");
+check("capability guard: real refusal replaced", capabilityGuard("I cannot save or add tasks for you. You will need to add that task yourself.").replaced);
+check("capability guard: other denials", capabilityGuard("I do not have access to your personal task lists.").replaced && capabilityGuard("Sorry, I'm not able to set reminders.").replaced);
+check("capability guard: leaves unrelated replies", !capabilityGuard("A task queue lets workers process jobs in order.").replaced && !capabilityGuard("I can't find much about Gantt charts or task estimation.").replaced && !capabilityGuard("I cannot browse the web.").replaced);
+
 // ---- briefing hook ----
 store.add("old overdue thing", "2026-10-30", "test");
 const b = T.briefingTasks(store, new Date(clock), "America/Chicago");
@@ -100,6 +118,14 @@ const sess = ex.store.startSession({ channel: "web" } as any);
 const w = await ex.webMessage(sess.id, "what's on my to-do list?");
 check("web chat: list via explorer", (w.intent as any)?.intent === "task_list" && /water the plants/.test(w.reply), w.reply);
 const cv = await ex.handle("dev-test", "what's on my calendar today?");
+const rv = await ex.handle("dev-test2", real1);
+check("voice: real transcript adds the task, no LLM", rv.intent === "task_add" && rv.reply === "Added: calling Andrew." && llmCalls === 0, rv);
+const ex2 = createExplorer({ db, model: "x", now, embed: async xs => xs.map(() => [1, 0]), llm: async () => "I cannot save or add tasks for you.", captureIdea: async () => ({ id: "x", title: "x" }), createSkill: async () => ({ status: 202, body: {} }), createIdea: async t => ({ id: "x", title: t }), createTopicSkill: async () => ({ status: 202, body: {} }), generalAnswer: async () => "I cannot save or add tasks for you. You will need to add that task yourself." });
+const gv = await ex2.handle("dev-test3", "Bailey, could you maybe jot something down about Andrew for later");
+check("voice: general LLM refusal about tasks is replaced", gv.intent === "general" && /^I can keep a task list/.test(gv.reply), gv.reply);
+const s2 = ex2.store.startSession({ channel: "web" } as any);
+const gw = await ex2.webMessage(s2.id, "are you able to help me organize stuff for Andrew");
+check("web: general LLM refusal about tasks is replaced", /^I can keep a task list/.test(gw.reply), gw.reply);
 check("voice: calendar today (fake ICS)", /^Today you have one thing: Dentist at 3 p\.m\.\.?$/.test(cv.reply), cv.reply);
 
 // ---- calendar parsing ----
