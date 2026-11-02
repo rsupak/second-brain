@@ -69,6 +69,14 @@ stop() { # bootout sends SIGTERM; workers finish their current job then exit; vo
     if launchctl print "$DOMAIN/$l" >/dev/null 2>&1; then launchctl bootout "$DOMAIN/$l" || true; wait_unloaded "$l" && echo "stopped $l"; else echo "$l not loaded"; fi
   done
 }
+verify_loaded() { # after bootstrap, confirm launchd has the job and it has a pid (max ~15 s)
+  local i pid
+  for i in $(seq 30); do
+    pid=$(launchctl print "$DOMAIN/$1" 2>/dev/null | awk '/^\tpid =/{print $3}')
+    [ -n "$pid" ] && { echo "$1 running, pid=$pid"; return 0; }; sleep 0.5
+  done
+  echo "WARNING: $1 not running after start" >&2; return 1
+}
 status() {
   for s in "${SERVICES[@]}"; do l=${s%%:*}
     if launchctl print "$DOMAIN/$l" >/dev/null 2>&1; then
@@ -83,7 +91,7 @@ if [ -n "${2:-}" ]; then
   SERVICES=("${match[@]}")
 fi
 case "${1:-status}" in
-  install) install ;; start) start ;; stop) stop ;; restart) stop && start ;; status) status ;;
+  install) install ;; start) start ;; stop) stop ;; restart) stop && start && for s in "${SERVICES[@]}"; do verify_loaded "${s%%:*}"; done ;; status) status ;;
   rotate) cd "$ROOT" && "$ROOT/node_modules/.bin/tsx" apps/api/src/log-rotate.ts ;;
   uninstall) stop; for s in "${SERVICES[@]}"; do rm -f "$AGENTS/${s%%:*}.plist"; done; echo "plists removed" ;;
   *) echo "Usage: $0 install|start|stop|restart|status|rotate|uninstall"; exit 2 ;;

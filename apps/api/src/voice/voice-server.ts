@@ -84,7 +84,7 @@ const status = {
   pid: process.pid, startedAt: Date.now(), enginesWarmMs: null as number | null,
   voiceModel: VOICE_MODEL,
   whisperModel: basename(process.env.WHISPER_MODEL ?? "ggml-small.en-q5_1.bin"),
-  piperVoice: basename(process.env.PIPER_VOICE ?? "en_US-lessac-medium.onnx"),
+  piperVoice: basename(process.env.PIPER_VOICE || "en_GB-vctk-medium.onnx") + (process.env.PIPER_VOICE && !process.env.PIPER_VOICE.includes("vctk") ? "" : `#${process.env.PIPER_SPEAKER ?? "p288"}`),
   devices: {} as Record<string, DeviceStatus>,
   timings: [] as Record<string, unknown>[],
   updatedAt: Date.now()

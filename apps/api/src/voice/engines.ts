@@ -132,16 +132,21 @@ export class Piper {
   private chain: Promise<unknown> = Promise.resolve();
   async start() {
     const py = process.env.PIPER_PYTHON ?? join(VOICE_TOOLS, ".venv/bin/python");
-    const voice = process.env.PIPER_VOICE ?? join(VOICE_TOOLS, "voices/en_US-lessac-medium.onnx");
+    // Default: Bailey = en_GB-vctk-medium speaker p288 (Dublin). Fallback: PIPER_VOICE=<voice-tools>/voices/en_US-lessac-medium.onnx
+    const voice = process.env.PIPER_VOICE || join(VOICE_TOOLS, "voices/en_GB-vctk-medium.onnx");
+    const speaker = process.env.PIPER_SPEAKER ?? "p288";
     const script = new URL("./piper_worker.py", import.meta.url).pathname;
-    this.proc = spawnTied(py, [script, voice], { stdio: ["pipe", "pipe", "pipe"] });
+    this.proc = spawnTied(py, [script, voice, speaker], { stdio: ["pipe", "pipe", "pipe"] });
     this.proc.stderr?.on("data", () => {});
     this.proc.on("exit", code => console.error(`[voice] piper worker exited (${code})`));
     const ready = new Promise<void>((resolve, reject) => {
       const rl = createInterface({ input: this.proc!.stdout! });
       rl.on("line", line => {
         let msg: any; try { msg = JSON.parse(line); } catch { return; }
-        if (msg.ready) return resolve();
+        if (msg.ready) {
+          console.log(`[voice] piper voice loaded: ${voice.split("/").pop()} speaker=${msg.speaker ?? "default"} (id ${msg.speaker_id ?? "-"}), ${msg.model_rate} Hz -> 16000 Hz`);
+          return resolve();
+        }
         const cb = this.pending.get(msg.id); if (cb) { this.pending.delete(msg.id); cb(msg); }
       });
       this.proc!.on("exit", () => reject(new Error("piper worker exited")));
