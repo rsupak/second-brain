@@ -9,6 +9,12 @@ const check = (n: string, ok: boolean, d?: unknown) => { ok ? pass++ : fail++; c
 const Database = (await import("better-sqlite3")).default;
 const db = new Database(dbPath); db.pragma("busy_timeout = 5000");
 const n = (sql: string, ...a: unknown[]) => db.prepare(sql).pluck().get(...a) as number;
+// Isolation (this is a COPY, guarded above): deep-dive jobs already active in the snapshot would make queue checks
+// depend on live state, so park them on the copy; topic names get a per-run suffix so an existing topic skill can't collide.
+const parked = db.prepare(`UPDATE jobs SET status='failed', error='parked by test-chat-routes (copy only)' WHERE type='deep_dive' AND status IN ('pending','running')`).run().changes;
+if (parked) console.log(`   (parked ${parked} pre-existing active deep_dive job(s) on the copy)`);
+const RUN = Date.now().toString(36);
+const safeJson = (r: { body: string; statusCode: number }) => { try { return JSON.parse(r.body); } catch { return { _status: r.statusCode, _body: r.body.slice(0, 200) }; } };
 const legacy = n(`SELECT count(*) FROM conversation_messages`), ideas0 = n(`SELECT count(*) FROM ideas`);
 const { app } = await import("./server.js"); await app.ready();
 const J = { "content-type": "application/json" };
@@ -59,18 +65,20 @@ await say(gid, "What is the Zettelkasten note-taking method and how do people li
 const t1 = await say(gid, "Add this as a skill.");
 const tp = t1.b.action?.proposal;
 check("general chat skill_draft is a TOPIC skill", tp?.mode === "topic" && tp.ideaId === null && !!tp.seed, tp);
-const ts = await post("/skills/topic", { topic: tp.topic, seed: tp.seed, sessionId: gid });
-const tsb = ts.json();
+const topicName = tp?.topic ? `${tp.topic} (test ${RUN})` : `Test topic ${RUN}`;
+const ts = await post("/skills/topic", { topic: topicName, seed: tp?.seed ?? "test seed", sessionId: gid });
+const tsb = safeJson(ts);
 check("POST /skills/topic 202, queued deep_dive job", ts.statusCode === 202 && !!tsb.skillId && !!tsb.jobId, tsb);
-const anchor = db.prepare(`SELECT i.* FROM topic_skills t JOIN ideas i ON i.id = t.anchor_idea_id WHERE t.skill_id = ?`).get(tsb.skillId) as any;
-const payload = JSON.parse(n(`SELECT payload FROM jobs WHERE id = ?`, tsb.jobId) as unknown as string);
-check("topic skill: anchor idea origin=topic, content = seed; job payload points at anchor (worker reads title/content from it)", anchor?.origin === "topic" && anchor.content === tp.seed && payload.ideaId === anchor.id && payload.skillId === tsb.skillId, { anchor: anchor?.title, payload });
-check("deep-dive worker query returns the topic seed text", (db.prepare(`SELECT content FROM ideas WHERE id = ?`).pluck().get(payload.ideaId) as string) === tp.seed);
+const anchor = tsb.skillId ? db.prepare(`SELECT i.* FROM topic_skills t JOIN ideas i ON i.id = t.anchor_idea_id WHERE t.skill_id = ?`).get(tsb.skillId) as any : undefined;
+const payloadRaw = tsb.jobId ? (db.prepare(`SELECT payload FROM jobs WHERE id = ?`).pluck().get(tsb.jobId) as string | undefined) : undefined;
+const payload = payloadRaw ? JSON.parse(payloadRaw) : {};
+check("topic skill: anchor idea origin=topic, content = seed; job payload points at anchor (worker reads title/content from it)", anchor?.origin === "topic" && anchor.content === tp?.seed && payload.ideaId === anchor.id && payload.skillId === tsb.skillId, { anchor: anchor?.title, payload });
+check("deep-dive worker query returns the topic seed text", !!payload.ideaId && (db.prepare(`SELECT content FROM ideas WHERE id = ?`).pluck().get(payload.ideaId) as string) === tp?.seed);
 check("session linked to topic skill", (await get(`/chat/sessions/${gid}`)).json().links.some((l: any) => l.kind === "created_topic_skill" && l.target_id === tsb.skillId));
-check("duplicate topic skill -> 409", (await post("/skills/topic", { topic: tp.topic, seed: "x y z" })).statusCode === 409);
+check("duplicate topic skill -> 409", (await post("/skills/topic", { topic: topicName, seed: "x y z" })).statusCode === 409);
 check("GET /skills lists the topic skill", (await get("/skills")).json().some((s: any) => s.id === tsb.skillId));
 await post("/evaluations/queue", {});
-check("evaluation queue skips topic anchors", n(`SELECT count(*) FROM evaluation_jobs WHERE idea_id = ?`, anchor.id) === 0);
+check("evaluation queue skips topic anchors", !!anchor && n(`SELECT count(*) FROM evaluation_jobs WHERE idea_id = ?`, anchor.id) === 0);
 check("GET /ideas shape unchanged (array of ideas)", Array.isArray((await get("/ideas")).json()));
 
 // attach general chat later
