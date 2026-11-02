@@ -15,9 +15,15 @@ export function nowSentence(d = new Date(), tz = BRAIN_TZ): string {
   return `It is ${p.weekday}, ${p.month} ${p.day}, ${p.year}, ${p.hour}:${p.minute} ${p.dayPeriod} ${zoneShort(p.timeZoneName ?? "")}.`.replace(/ \./, ".");
 }
 
+/** Calendar wording: honest "no access" unless the read-only calendar module is configured (GOOGLE_FAMILY_ICS_URL). */
+export function calendarNote(): string {
+  return /^https:\/\//i.test(process.env.GOOGLE_FAMILY_ICS_URL ?? "")
+    ? "Richard's family calendar is connected read-only; calendar questions are answered separately from the calendar itself, so never invent events, times or meetings here."
+    : "You have no calendar or schedule access; if asked about meetings or events, say so honestly.";
+}
 /** Appended to system prompts. */
 export function clockContext(d = new Date(), tz = BRAIN_TZ): string {
-  return `\n\nCURRENT DATE AND TIME (local, ${tz}): ${nowSentence(d, tz)} Use this when asked about the time, date, or day. You have no calendar or schedule access; if asked about meetings or events, say so honestly.`;
+  return `\n\nCURRENT DATE AND TIME (local, ${tz}): ${nowSentence(d, tz)} Use this when asked about the time, date, or day. ${calendarNote()}`;
 }
 
 /** Adds clock context to the first system message (or prepends one). */

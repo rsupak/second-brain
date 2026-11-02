@@ -7,3 +7,5 @@ data/*.sqlite
 data/*.sqlite-*
 .DS_Store
 logs/
+
+data/calendar-cache.ics*
