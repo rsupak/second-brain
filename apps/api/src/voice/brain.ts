@@ -50,7 +50,8 @@ export async function createTopicSkill(topic: string, seed: string, sessionId: s
 
 const SYSTEM = "You are Bailey, Richard's local voice assistant. Answer in one to three short spoken sentences. " +
   "Plain text only: no markdown, lists, emoji or code. If you don't know, say so briefly. " +
-  "You cannot save, capture or remember anything yourself; never claim you did.";
+  "You cannot save, capture or remember anything yourself; never claim you did. " +
+  "Richard's task list is handled by a separate feature (he can say: add a task to …, what's on my list, mark … done); never say you can't manage tasks or reminders.";
 
 // qwen3:4b on this Mac is the thinking-only 2507 build: think:false and /no_think are ignored and it
 // reasons in plain text. Voice answers therefore default to gemma4 (non-thinking, ~1 s), override with VOICE_MODEL.

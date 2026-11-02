@@ -51,6 +51,16 @@ export async function classifyAction(text: string, ctx: { recent: Array<{ role: 
   } catch { return { intent: "none", topics: [], confidence: 0, clarify: null, via: "llm-error" }; }
 }
 
+// ---------- capability guard ----------
+// The general LLM doesn't know about deterministic features (tasks) and tends to deny them. If a reply says it
+// can't do tasks/to-dos/reminders, replace it with an honest pointer to the real feature.
+const TASK_DENIAL = /\b(?:can(?:not|'t)|can ?not|unable to|not able to|don't have (?:the )?(?:ability|access|a way)|do not have (?:the )?(?:ability|access|a way)|no (?:access|way) to|i'm not able|isn't something i can)\b[^.!?]*\b(?:tasks?|to-?do|to do|reminders?|(?:task|to-?do|personal) lists?)\b/i;
+export const TASK_HINT = "I can keep a task list for you. Say, for example: add a task to call Andrew tomorrow.";
+export function capabilityGuard(reply: string): { text: string; replaced: boolean } {
+  const denies = (reply.match(/[^.!?]+[.!?]*/g) ?? [reply]).some(x => TASK_DENIAL.test(x) && /\b(?:add|creat|sav|set|mak|keep|manag|track|access|remind|handl|stor|put|writ)\w*/i.test(x));
+  return denies ? { text: TASK_HINT, replaced: true } : { text: reply, replaced: false };
+}
+
 // ---------- honesty guard ----------
 const CLAIM = /\b(?:i(?:'m| am)(?: now| going to| currently)?|i(?:'ll| will)(?: also| now)?|i(?:'ve| have)(?: now| also)?|we(?:'re| are)(?: now)?|let me|i've gone ahead and)\s+(?:also\s+)?(?:be\s+)?(?:add(?:ing|ed)?|sav(?:e|ing|ed)|stor(?:e|ing|ed)|queu(?:e|ing|ed)|creat(?:e|ing|ed)|record(?:ing|ed)?|not(?:e|ing|ed)|captur(?:e|ing|ed)|remember(?:ing)?|ensur(?:e|ing) (?:that )?(?:api )?knowledge)\b/i;
 const YES_CLAIM = /^\s*yes\b[^.!?]*\b(add|sav|stor|queu|creat)/i;

@@ -5,7 +5,7 @@ import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { capReply, stripReasoning } from "./filters.js";
 import { parseCapture } from "./brain.js";
-import { classifyAction, prefilter, honestyGuard, INTENT_MIN_CONFIDENCE, type Classified, type TopicReq } from "./intent.js";
+import { classifyAction, prefilter, honestyGuard, capabilityGuard, INTENT_MIN_CONFIDENCE, type Classified, type TopicReq } from "./intent.js";
 import { ensureTopicSkillTables } from "../topic-skills.js";
 import { detectTutorToggle, linkedSkills, skillFacts, tutorSystem, finishTutor, stripFooters, stripCode, TUTOR_MODEL, TUTOR_NUM_CTX, TUTOR_NUM_PREDICT, type TutorState, type TutorFact } from "./tutor.js";
 import { createConversationStore, loadIdeaVectors, ensureIdeaEmbeddings, IDLE_MS, type ConversationStore, type Session, type Turn } from "../conversations.js";
@@ -334,6 +334,7 @@ export function createExplorer(d: ExplorerDeps) {
     return c;
   }
   const NOT_DONE_HINT = "I haven't added, saved or queued anything. To create skills, say “add <topic> as a skill” (you can name several), then confirm the draft.";
+  const capGuard = (reply: string) => { const c = capabilityGuard(reply); if (c.replaced) log("capability guard replaced", JSON.stringify(reply.slice(0, 200))); return c.text; };
   const honestyFacts = (sessionId: string) => {
     const links = store.links(sessionId).filter(l => l.kind !== "attached_idea");
     return "\n\nACTION FACTS (true state; never contradict): no idea, skill, deep dive or note was created in this turn. You cannot add, save, store, queue or remember anything yourself; " +
@@ -424,14 +425,14 @@ export function createExplorer(d: ExplorerDeps) {
       timings.llm = now() - t2;
       const g = finishGrounded(stripReasoning(raw) || raw, ctx.facts, { cap: false });
       const h = honestyGuard(g.text, false, NOT_DONE_HINT); if (h.removed.length) log("honesty guard removed", JSON.stringify(h.removed));
-      return done(h.text.slice(0, 2500) || "Sorry, I don't have an answer for that.", { used: g.used, intent: act, guarded: h.removed });
+      return done(capGuard(h.text).slice(0, 2500) || "Sorry, I don't have an answer for that.", { used: g.used, intent: act, guarded: h.removed });
     }
     const hist = store.turns(sessionId).slice(-12, -1).filter(t => t.role !== "note").map(t => ({ role: t.role as "user" | "assistant", content: t.text }));
     const t2 = now();
-    const raw = await d.llm([{ role: "system", content: "You are Bailey, Richard's local assistant, in a text chat. Answer helpfully in plain text, at most three short paragraphs, no markdown. If you don't know, say so." + honestyFacts(sessionId) }, ...hist, { role: "user", content: text }], { numPredict: 450, temperature: 0.4 });
+    const raw = await d.llm([{ role: "system", content: "You are Bailey, Richard's local assistant, in a text chat. Richard's task list is handled by a separate feature (add a task to …, what's on my list, mark … done); never say you can't manage tasks. Answer helpfully in plain text, at most three short paragraphs, no markdown. If you don't know, say so." + honestyFacts(sessionId) }, ...hist, { role: "user", content: text }], { numPredict: 450, temperature: 0.4 });
     timings.llm = now() - t2;
     const h = honestyGuard((stripReasoning(raw) || raw).replace(/[*#`]+/g, "").trim(), false, NOT_DONE_HINT); if (h.removed.length) log("honesty guard removed", JSON.stringify(h.removed));
-    return done(h.text.slice(0, 2500), { intent: act, guarded: h.removed });
+    return done(capGuard(h.text).slice(0, 2500), { intent: act, guarded: h.removed });
   }
   function closeSession(sessionId: string, reason = "user") { const s = store.getSession(sessionId); if (s && !s.ended_at) { endSession(s, reason); return true; } return false; }
 
@@ -560,7 +561,7 @@ export function createExplorer(d: ExplorerDeps) {
     if (!active) {
       if (intent.kind === "note" || intent.kind === "evaluation")
         return { reply: "Open an idea first. For example, say: let's talk about the habit tracker.", emotion: "neutral", intent: intent.kind, timings };
-      const t1 = now(); const reply = capReply(honestyGuard(await d.generalAnswer(text), false, "I haven't saved anything. Say: add it as a skill, to create one.").text); timings.llm = now() - t1;
+      const t1 = now(); const reply = capReply(capGuard(honestyGuard(await d.generalAnswer(text), false, "I haven't saved anything. Say: add it as a skill, to create one.").text)); timings.llm = now() - t1;
       // General questions are kept in an idea-less voice session so "make this an idea" can use them.
       if (!sess) sess = store.startSession({ channel: "voice", deviceId });
       return record(sess, { reply, emotion: "neutral", intent: "general" });
@@ -584,7 +585,7 @@ export function createExplorer(d: ExplorerDeps) {
     const raw = await d.llm([{ role: "system", content: p.system + (sess ? honestyFacts(active.id) : "") }, { role: "user", content: p.user }], { numPredict: 150, temperature: 0.3 });
     timings.llm = now() - t2;
     const g0 = finishGrounded(raw, ctx.facts);
-    const g = { ...g0, text: capReply(honestyGuard(g0.text, false, "I haven't saved anything. Say: add it as a skill, to create one.").text) };
+    const g = { ...g0, text: capReply(capGuard(honestyGuard(g0.text, false, "I haven't saved anything. Say: add it as a skill, to create one.").text)) };
     log("grounded", JSON.stringify({ facts: ctx.facts.map(f => [f.tag, f.source, f.sim.toFixed(3)]), used: g.used }));
     return record(active, { reply: g.text || "Sorry, I don't have a short answer for that.", emotion: "neutral", intent: "grounded" });
   }
