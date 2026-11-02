@@ -148,7 +148,7 @@ export async function systemStatusRoutes(app: FastifyInstance, opts: SystemStatu
       api: { pid: process.pid, uptimeS: Math.round(process.uptime()), rssBytes: process.memoryUsage().rss },
       services, memory: { totalBytes: totalmem(), vm, swap, components: procs },
       ollama: { loaded: ps, installed: tags },
-      voice: voice ?? { error: voiceRaw.ok ? "invalid status file" : "no status file yet (voice service not restarted since M0, or never connected)" },
+      voice: voice ?? { error: voiceRaw.ok ? "invalid status file" : /ENOENT/.test(voiceRaw.error) ? "no status file yet (voice service not restarted since M0)" : "voice status file unreadable (partial write?); retrying on next refresh" },
       voiceSummary: { samples: tm.length, medianThinkMs: median(tm.map(t => t.thinkMs ?? NaN)), medianFirstAudioMs: median(tm.map(t => t.firstAudioMs ?? NaN)), medianTotalMs: median(tm.map(t => t.totalMs ?? NaN)) },
       db: db_, logs: await safe(() => logInventory(logsDir))
     };

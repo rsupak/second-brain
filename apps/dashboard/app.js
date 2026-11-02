@@ -503,6 +503,67 @@ async function skillDetail(id, version) {
   if (active) refreshTimer = setTimeout(() => { if (location.hash.startsWith(`#/skill/${encodeURIComponent(id)}`)) route(); }, SKILL_POLL_MS);
 }
 
+// ---------- system status (M1; read-only, polls GET /system/status every 5 s while open) ----------
+const STATUS_POLL_MS = 5000;
+function fmtBytes(b) { if (b == null) return "—"; const u = ["B", "KB", "MB", "GB"]; let i = 0, v = b; while (v >= 1024 && i < 3) { v /= 1024; i++; } return `${v.toFixed(i >= 2 ? 1 : 0)} ${u[i]}`; }
+function ago(ms) { if (!ms) return "never"; const s = Math.round((Date.now() - ms) / 1000); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`; }
+function part(r, f) { return r && r.ok ? f(r.value) : errorBox(`unavailable: ${r && r.error ? r.error : "?"}`); }
+function kv(rows) { return el("table", {}, ...rows.filter(Boolean).map(([k, v]) => el("tr", {}, el("th", {}, k), el("td", {}, v == null ? "—" : v)))); }
+async function systemStatus() {
+  const r = await api("/system/status");
+  if (location.hash !== "#/status") return;
+  if (!r.ok) { render(el("h2", {}, "Status"), errorBox(`GET /system/status failed (${r.status})`)); refreshTimer = setTimeout(() => { if (location.hash === "#/status") route(); }, STATUS_POLL_MS); return; }
+  const s = r.body, v = s.voice || {};
+  const services = el("div", { class: "card" }, el("h3", {}, "Services (launchd)"), part(s.services, rows => el("table", {},
+    el("tr", {}, el("th", {}, "service"), el("th", {}, "state"), el("th", {}, "pid"), el("th", {}, "last exit")),
+    ...rows.map(x => el("tr", {}, el("td", {}, x.name), el("td", {}, x.running ? pill("ok") : el("span", { class: "pill bad" }, x.loaded ? "stopped" : "not loaded")), el("td", {}, x.pid ?? "—"), el("td", {}, x.lastExit ?? "—")))
+  )), el("div", { class: "small muted" }, `API pid ${s.api.pid}, up ${Math.round(s.api.uptimeS / 60)} min`));
+  const mem = s.memory;
+  const memory = el("div", { class: "card" }, el("h3", {}, `Memory (${fmtBytes(mem.totalBytes)})`),
+    part(mem.vm, m => kv([["free", fmtBytes(m.free)], ["active", fmtBytes(m.active)], ["inactive (reclaimable)", fmtBytes(m.inactive)], ["wired", fmtBytes(m.wired)], ["compressed", fmtBytes(m.compressed)]])),
+    part(mem.swap, w => el("div", { class: "small" + (w.used > 1 << 30 ? "" : " muted") }, `swap used ${fmtBytes(w.used)} of ${fmtBytes(w.total)}`)),
+    el("h4", {}, "Per component (RSS)"), part(mem.components, cs => el("table", {}, ...cs.map(c => el("tr", {}, el("td", {}, c.component), el("td", {}, fmtBytes(c.rssBytes)))))),
+    el("div", { class: "small muted" }, "Ollama model memory is mostly Metal/GPU wired memory; see the model's size below."));
+  const ollama = el("div", { class: "card" }, el("h3", {}, "Ollama"),
+    el("h4", {}, "Loaded now"), part(s.ollama.loaded, ms => ms.length ? el("table", {}, ...ms.map(m => el("tr", {}, el("td", {}, m.name), el("td", {}, fmtBytes(m.sizeBytes)), el("td", { class: "small muted" }, `GPU ${fmtBytes(m.vramBytes)} · ctx ${m.contextLength ?? "?"} · unloads ${m.expiresAt ? fmtTime(m.expiresAt) : "?"}`)))) : el("div", { class: "muted" }, "none (idle; first request pays the load time)")),
+    el("h4", {}, "Installed"), part(s.ollama.installed, ms => el("table", {}, ...ms.map(m => el("tr", {}, el("td", {}, m.name), el("td", {}, fmtBytes(m.sizeBytes)))))));
+  const devs = Array.isArray(v.devices) ? v.devices : [];
+  const voice = el("div", { class: "card" }, el("h3", {}, "Voice / AIPI device"),
+    v.error ? el("div", { class: "muted" }, v.error) : el("div", {},
+      kv([["voice service", v.running ? pill("ok") : el("span", { class: "pill bad" }, "not running")], ["models", `${v.voiceModel} · ${v.whisperModel} · ${v.piperVoice}`], ["engines warm", v.enginesWarmMs != null ? `${v.enginesWarmMs} ms` : null], ["status updated", ago(v.updatedAt)]]),
+      devs.length ? devs.map(d => el("div", { class: "card" }, el("h4", {}, `Device ${d.id} `, d.connected ? pill("ok") : el("span", { class: "pill warn" }, "offline")),
+        kv([["last heard", ago(d.lastHeardAt)], ["last utterance", ago(d.lastUtteranceAt)], ["connected since", d.connected ? fmtTime(d.connectedAt) : null], ["disconnected", d.connected ? null : fmtTime(d.disconnectedAt)],
+          ["firmware", d.firmware ? [d.firmware.name, d.firmware.version, d.firmware.type, d.firmware.chip_model_name, d.firmware.idf_version].filter(Boolean).join(" · ") : null],
+          ["hello features", d.hello ? JSON.stringify(d.hello.features || {}) : null],
+          ["listen modes seen", Object.entries(d.listenModes || {}).map(([k, n]) => `${k} ×${n}`).join(", ") || null],
+          ["wake word", d.wakeWord ? `"${d.wakeWord.text}" ${ago(d.wakeWord.at)}` : "not seen yet"],
+          ["last abort (barge-in)", d.lastAbort ? `${d.lastAbort.reason || "?"} ${ago(d.lastAbort.at)}` : "none"],
+          ["MCP tools", d.mcp ? (d.mcp.tools ? d.mcp.tools.map(t => t.name).join(", ") || "(none)" : d.mcp.error ? `error: ${d.mcp.error}` : "requested, no reply yet") : "firmware did not advertise MCP"]]))) : el("div", { class: "muted" }, "No device seen since the voice service started.")));
+  const ts = Array.isArray(v.timings) ? v.timings : [];
+  const sum = s.voiceSummary || {};
+  const timings = el("div", { class: "card" }, el("h3", {}, "Voice timings (latest first)"),
+    el("div", { class: "small muted" }, `median think ${sum.medianThinkMs ?? "—"} ms · first audio ${sum.medianFirstAudioMs ?? "—"} ms · total ${sum.medianTotalMs ?? "—"} ms over ${sum.samples || 0} turns`),
+    ts.length ? el("table", {}, el("tr", {}, ...["when", "intent", "listen", "STT", "brain", "first audio", "speak", "total"].map(h => el("th", {}, h))),
+      ...ts.slice(0, 12).map(t => el("tr", {}, el("td", {}, ago(t.at)), el("td", {}, t.intent || "—"), ...[t.listenMs, t.sttMs, t.brainMs, t.firstAudioMs, t.speakMs, t.totalMs].map(x => el("td", {}, x == null ? "—" : `${x}`))))) : el("div", { class: "muted" }, "No turns since the voice service restarted."));
+  const d = s.db.ok ? s.db.value : null;
+  const jobs = el("div", { class: "card" }, el("h3", {}, "Jobs & queues"), !d ? errorBox(s.db.error) : el("div", {},
+    el("table", {}, el("tr", {}, el("th", {}, "type"), el("th", {}, "status"), el("th", {}, "count")), ...d.jobs.map(j => el("tr", {}, el("td", {}, j.type), el("td", {}, pill(j.status)), el("td", {}, j.count)))),
+    el("div", { class: "small muted" }, `evaluation jobs: ${d.evaluationJobs.map(e => `${e.status} ${e.count}`).join(", ") || "none"}`),
+    el("h4", {}, "Active"), d.active.length ? el("table", {}, ...d.active.map(j => el("tr", {}, el("td", {}, j.type), el("td", {}, pill(j.status)), el("td", {}, j.idea_title || "—"), el("td", { class: "small muted" }, `attempts ${j.attempts}`)))) : el("div", { class: "muted" }, "nothing queued or running"),
+    el("h4", {}, "Inference lock"), d.inferenceLock.length ? el("table", {}, ...d.inferenceLock.map(l => el("tr", {}, el("td", {}, l.name), el("td", {}, l.lease_until > Date.now() ? `held by ${l.owner}` : "free")))) : el("div", { class: "muted" }, "free"),
+    d.recentFailed.length ? [el("h4", {}, "Recent failures"), el("table", {}, ...d.recentFailed.map(f => el("tr", {}, el("td", {}, f.type), el("td", {}, fmtTime(f.completed_at)), el("td", { class: "small" }, f.error || ""))))] : null));
+  const dives = el("div", { class: "card" }, el("h3", {}, "Deep dives"), !d ? null : el("div", {},
+    d.deepDives.inProgress.length ? el("table", {}, ...d.deepDives.inProgress.map(x => el("tr", {}, el("td", {}, el("a", { href: `#/skill/${encodeURIComponent(x.id)}` }, x.title)), el("td", {}, pill(x.status))))) : el("div", { class: "muted" }, "none in progress"),
+    d.deepDives.last ? el("div", { class: "small muted" }, `last: ${d.deepDives.last.idea_title || "?"} (${d.deepDives.last.status}, ${fmtTime(d.deepDives.last.completed_at)})`) : null));
+  const turns = el("div", { class: "card" }, el("h3", {}, "Recent voice turns"), !d ? null : d.voiceTurns.length ? el("div", {}, ...d.voiceTurns.map(t => el("div", { class: `chat-msg ${t.role}` }, el("span", { class: "small muted" }, `${t.role === "user" ? "You" : "Bailey"} · ${fmtTime(t.created_at)} `), t.text))) : el("div", { class: "muted" }, "none"));
+  const tutor = el("div", { class: "card" }, el("h3", {}, "Tutor sessions"), !d ? null : d.tutorSessions.length ? el("table", {}, el("tr", {}, ...["session", "channel", "idea", "tutor", "stack", "turns", "last activity"].map(h => el("th", {}, h))),
+    ...d.tutorSessions.map(t => el("tr", {}, el("td", {}, t.channel === "web" ? el("a", { href: `#/chat/${encodeURIComponent(t.id)}` }, t.id.slice(0, 8)) : t.id.slice(0, 8)), el("td", {}, t.channel), el("td", {}, t.idea_title || "—"), el("td", {}, t.tutor_on ? pill("ok") : "off"), el("td", {}, t.stack || "—"), el("td", {}, t.turns ?? "—"), el("td", {}, fmtTime(t.last_activity_at))))) : el("div", { class: "muted" }, "none yet"));
+  const logs = el("div", { class: "card" }, el("h3", {}, "Logs"), part(s.logs, ls => el("table", {}, ...ls.map(l => el("tr", {}, el("td", {}, l.name), el("td", {}, fmtBytes(l.bytes)), el("td", { class: "small muted" }, `${l.rotated} rotated (${fmtBytes(l.rotatedBytes)}) · ${ago(l.modifiedAt)}`))))));
+  render(el("h2", {}, "Status ", el("span", { class: "small muted" }, `updated ${new Date(s.generatedAt).toLocaleTimeString()} · refreshes every 5 s`)),
+    el("div", { class: "grid" }, services, voice, ollama, memory), el("div", { class: "grid" }, timings, jobs, dives), el("div", { class: "grid" }, turns, tutor, logs));
+  refreshTimer = setTimeout(() => { if (location.hash === "#/status") route(); }, STATUS_POLL_MS);
+}
+
 // ---------- router ----------
 async function route() {
   clearTimeout(refreshTimer);
@@ -518,6 +579,7 @@ async function route() {
     else if (h.startsWith("#/chat/")) await chatPage(decodeURIComponent(h.slice(7)));
     else if (h === "#/ideas") await ideas();
     else if (h === "#/jobs") await jobs();
+    else if (h === "#/status") await systemStatus();
     else await overview();
   } catch (e) { render(errorBox(`Error: ${e && e.message ? e.message : e}`)); }
 }
