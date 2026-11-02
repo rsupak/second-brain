@@ -30,6 +30,9 @@ const PORT = Number(process.env.VOICE_PORT ?? 8000);
 const HOST = process.env.VOICE_HOST ?? lanIPv4() ?? "127.0.0.1";
 const PUBLIC_WS = process.env.VOICE_PUBLIC_WS_URL ?? `ws://${HOST}:${PORT}/xiaozhi/v1/`;
 const MAX_UTTERANCE_MS = 30_000;
+// Echo guard: drop mic audio for this long after a spoken reply ends (speaker tail/room echo re-triggering auto mode). 0 disables.
+// Not applied after an aborted reply (barge-in keeps the interrupting speech) or after the silent ignore path (no audio played).
+const ECHO_GUARD_MS = Math.max(0, Number(process.env.VOICE_ECHO_GUARD_MS ?? 400) || 0);
 const MAX_TTS_MS = Number(process.env.VOICE_MAX_TTS_MS ?? 20_000);
 const MIN_RMS = Number(process.env.VOICE_MIN_RMS ?? 400);
 const LOCK_FILE = resolve(process.env.VOICE_LOCK_FILE ?? "logs/voice.pid");
@@ -192,6 +195,7 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
   log("connected", deviceId, clientId, sessionId);
   const ds = dev(deviceId); ds.connected = true; ds.sessions++; ds.connectedAt = Date.now(); writeStatus();
   let listenStartAt = 0, firstFrameAt = 0;
+  let echoUntil = 0, echoDropped = 0, spokeAt = 0;
   const announce = async (text: string): Promise<boolean> => {
     if (busy || ws.readyState !== ws.OPEN) return false;
     busy = true; listening = false; abortFlag = false; pcm = []; pcmMs = 0;
@@ -222,6 +226,7 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
       }
     }
     send({ type: "tts", state: "stop" });
+    spokeAt = abortFlag || !framesSent ? 0 : Date.now(); echoUntil = spokeAt ? spokeAt + ECHO_GUARD_MS : 0;
     log(`tts sent ${framesSent} opus frames${abortFlag ? " (aborted)" : ""}`);
     return Date.now() - t0;
   }
@@ -241,7 +246,7 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
     { // Debug (no secrets): always log level stats; dump WAV to /tmp only when VOICE_DEBUG_DUMP=1.
       const n = audio.length >> 1; let peak = 0, sq = 0;
       for (let i = 0; i < n; i++) { const v = audio.readInt16LE(i * 2); sq += v * v; if (Math.abs(v) > peak) peak = Math.abs(v); }
-      log(`utterance stats mode=${mode} audio=${audioMs}ms rms=${n ? Math.round(Math.sqrt(sq / n)) : 0} peak=${peak} heardSpeech=${hs}`);
+      log(`utterance stats mode=${mode} echo_dropped=${echoDropped} audio=${audioMs}ms rms=${n ? Math.round(Math.sqrt(sq / n)) : 0} peak=${peak} heardSpeech=${hs}`);
       if (process.env.VOICE_DEBUG_DUMP === "1") {
         const h = Buffer.alloc(44); h.write("RIFF", 0); h.writeUInt32LE(36 + audio.length, 4); h.write("WAVEfmt ", 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
         h.writeUInt32LE(SAMPLE_RATE, 24); h.writeUInt32LE(SAMPLE_RATE * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write("data", 36); h.writeUInt32LE(audio.length, 40);
@@ -279,6 +284,7 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
   ws.on("message", (data, isBinary) => {
     if (isBinary) {
       if (!helloDone || !listening || busy) return;
+      if (echoUntil && Date.now() < echoUntil) { echoDropped++; return; }
       let frame: Buffer;
       try { frame = decoder.decode(data as Buffer); } catch { return; }
       pcm.push(frame); pcmMs += FRAME_MS; ds.lastHeardAt = Date.now(); writeStatus();
@@ -308,7 +314,9 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
         break;
       case "listen":
         if (msg.state === "start") {
-          log("listen start", msg.mode ?? "manual");
+          log("listen start", msg.mode ?? "manual"); echoDropped = 0;
+          // The device re-opens the mic ~300 ms after tts stop while its speaker still drains the frame lead, so the window runs from listen start too.
+          if (spokeAt && Date.now() - spokeAt < 2000) echoUntil = Math.max(echoUntil, Date.now() + ECHO_GUARD_MS);
           mode = msg.mode ?? "manual"; listening = true; listenStartAt = Date.now(); ds.listenModes[mode] = (ds.listenModes[mode] ?? 0) + 1; ds.lastHeardAt = Date.now(); writeStatus(); if (!busy) abortFlag = false; pcm = []; pcmMs = 0; heardSpeech = false; silentMs = 0;
           const say = takePending();
           if (say) void announce(say);
@@ -320,7 +328,7 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
           if (say) void announce(say);
         }
         break;
-      case "abort": abortFlag = true; log("abort", msg.reason); ds.lastAbort = { reason: String(msg.reason ?? ""), at: Date.now() }; writeStatus(); break;
+      case "abort": abortFlag = true; echoUntil = 0; spokeAt = 0; log("abort", msg.reason); ds.lastAbort = { reason: String(msg.reason ?? ""), at: Date.now() }; writeStatus(); break;
       case "mcp": { // replies to our read-only discovery requests; tools are listed, never called
         const p = msg.payload ?? {};
         ds.mcp ??= { requested: false };
