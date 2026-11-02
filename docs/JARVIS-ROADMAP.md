@@ -12,6 +12,8 @@ Status: **M0 and M1 built** (2026-11-01). M2–M6 are planned only. Constraints 
 | Persona | Name **Bailey**, tone of an **Irish woman** (personality prompt + Irish-accented local voice) | M3 |
 | Mac actions | Not defined yet; no allowlist until he defines one | M5 |
 | Home gear | None available yet | M6 |
+| Irish voice | **A/B listening approved** (2026-11-01): samples in `~/Projects/voice-tools/samples/irish/` (vctk p283, p288, p295, p340, p266, p313, p238, p261, p293, p351 + lessac); choice pending | M3 |
+| Briefing delivery | **Spoken on the AIPI: yes** (plus dashboard) | M4 |
 
 ## M0 – Hardening (done)
 - Per-stage voice timing log line: `timing listen= audio= stt= brain= think= first_audio= tts= total= intent=` (`apps/api/src/voice/voice-server.ts`).
@@ -72,8 +74,7 @@ Heltec ESP32-S3 LoRa boards and Arduino Uno Q via serial/USB or HTTP bridge; hom
 - Not yet confirmed live: the AIPI has not connected since 2026-10-20; the status page fills in its real hello/features/MCP tools on the next connection.
 
 ## Open questions
-1. Which Irish voice (after an A/B of p283/p288/p295/p340)?
-2. Briefing spoken on the AIPI at 07:00, or dashboard only?
+1. Which Irish voice from the A/B samples?
 3. Mac action allowlist (when ready).
 4. Home gear (when available).
 5. Never-keep memory list.
