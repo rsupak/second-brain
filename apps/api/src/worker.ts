@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { rotateLogs } from "./log-rotate.js";
 import { generateResponse } from "./ai.js";
 import { parseBranches } from "./expansion-parse.js";
 import type { Idea } from "./ideas.js";
@@ -132,6 +133,11 @@ function shutdown(signal: string) {
 
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
+
+// Log rotation for logs/*.log (copytruncate, 5 MB x 5 generations by default); this worker is always on under launchd.
+const rotateNow = () => { try { for (const r of rotateLogs()) console.log(`log rotated: ${r.file} (${r.bytes} bytes)`); } catch (e) { console.error("log rotation failed", e); } };
+const rotateTimer = setInterval(rotateNow, 15 * 60_000); rotateTimer.unref();
+rotateNow();
 
 console.log("Second Brain idea worker started");
 void tick();

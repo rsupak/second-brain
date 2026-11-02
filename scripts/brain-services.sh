@@ -1,6 +1,6 @@
 #!/bin/bash
 # Manage Second Brain background workers as launchd user agents (the API dev server is NOT managed here).
-# Usage: scripts/brain-services.sh install|start|stop|restart|status|uninstall [worker|evaluate|research|voice|deepdive]
+# Usage: scripts/brain-services.sh install|start|stop|restart|status|rotate|uninstall [worker|evaluate|research|voice|deepdive]
 # All five services (including deepdive) are in the default set, so install/start cover them and they start at login.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -78,6 +78,7 @@ if [ -n "${2:-}" ]; then
 fi
 case "${1:-status}" in
   install) install ;; start) start ;; stop) stop ;; restart) stop; sleep 2; start ;; status) status ;;
+  rotate) cd "$ROOT" && "$ROOT/node_modules/.bin/tsx" apps/api/src/log-rotate.ts ;;
   uninstall) stop; for s in "${SERVICES[@]}"; do rm -f "$AGENTS/${s%%:*}.plist"; done; echo "plists removed" ;;
-  *) echo "Usage: $0 install|start|stop|restart|status|uninstall"; exit 2 ;;
+  *) echo "Usage: $0 install|start|stop|restart|status|rotate|uninstall"; exit 2 ;;
 esac
