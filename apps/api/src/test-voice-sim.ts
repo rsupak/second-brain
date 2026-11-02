@@ -215,6 +215,12 @@ async function main() {
     const r = await utterance(ws, input, 30_000);
     const types = r.msgs.map(m => `${m.type}${m.state ? ":" + m.state : ""}`);
     check(`[noise] ${label} ignored: no stt/llm, no audio, tts stop -> idle`, !r.msgs.some(m => m.type === "stt" || m.type === "llm") && r.out.length === 0 && types.at(-1) === "tts:stop", `${types.join(",")} audio=${r.out.length}B stopAfter=${r.totalMs}ms`);
+    // Firmware drops a bare "tts stop" unless it is Speaking, so the ignore path must send tts start first or the cube gets stuck.
+    check(`[noise] ${label}: tts start precedes stop (firmware Speaking -> Listening/Idle)`, types.at(-2) === "tts:start", types.join(","));
+  }
+  {
+    const r = await utterance(ws, "What time is it?", 60_000);
+    check("[noise] next turn after ignored noise is answered", r.msgs.some(m => m.type === "stt") && r.out.length > 0, r.msgs.filter(m => m.type === "stt").map(m => m.text).join());
   }
 
   // ---------- abort: frames stop immediately ----------

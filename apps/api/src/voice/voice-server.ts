@@ -226,8 +226,10 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
     return Date.now() - t0;
   }
 
-  // Ignore path: say nothing; tell the device TTS is over so it drops back to idle (or re-listens in auto mode).
-  function idle() { send({ type: "tts", state: "stop" }); }
+  // Ignore path: say nothing, but bracket with tts start+stop. xiaozhi firmware only acts on "tts stop" while it is
+  // in the Speaking state; a bare stop arrives while it is still Listening and is dropped, leaving the device streaming
+  // into a server that stopped listening (the "stuck after a few turns" bug). start -> Speaking, stop -> Listening (auto) / Idle (manual).
+  function idle() { send({ type: "tts", state: "start" }); send({ type: "tts", state: "stop" }); }
 
   async function finishUtterance() {
     if (busy) return;
