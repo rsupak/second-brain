@@ -48,7 +48,7 @@ Run the service with `VOICE_API_URL` pointing at an API instance that uses a dat
     sqlite3 data/brain.sqlite ".backup /tmp/voice-test-brain.sqlite"
     BRAIN_DB=/tmp/voice-test-brain.sqlite PORT=3334 AUTO_EVALUATE=0 AUTO_RESEARCH=0 npx tsx apps/api/src/server.ts &
     VOICE_TOKEN=... VOICE_ALLOWED_DEVICES=d0:cf:13:05:43:f8 VOICE_API_URL=http://127.0.0.1:3334 npm run voice &
-    VOICE_TOKEN=... VOICE_SIM_URL=http://192.168.50.27:8000 npx tsx apps/api/src/test-voice-sim.ts
+    npx tsx apps/api/src/test-voice-sim.ts   # boots its own API (3433) + voice server (8100) on a temp DB copy; refuses the live DB and VOICE_SIM_URL
 
 ## Known gaps vs real firmware
 - Only binary protocol v1 (raw Opus frames) is implemented. Protocol-Version 2 or 3 is rejected with 400.

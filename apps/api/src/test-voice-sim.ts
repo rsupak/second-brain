@@ -1,16 +1,49 @@
 // Simulated xiaozhi device: OTA call, hello handshake, streams Piper speech as 60 ms Opus frames,
 // checks stt / llm / tts messages and that returned Opus decodes to audible PCM.
-// Requires a running voice service (npm run voice). Env: VOICE_SIM_URL (http://IP:8000), VOICE_TOKEN,
-// VOICE_SIM_DEVICE (an allowlisted MAC).
+// Self-hosted: boots its OWN API (127.0.0.1:3433) + voice-server on 127.0.0.1:8100 (admin 8101, whisper 8278) against a temp COPY of the
+// brain DB, so it never writes to ./data/brain.sqlite and never talks to the live service or the AIPI.
+// Env: BRAIN_DB (optional, an existing copy; default = fresh backup of the live DB in a temp dir), VOICE_TOKEN (.env),
+// VOICE_SIM_DEVICE (an allowlisted MAC). VOICE_SIM_URL is refused (pointing at a live instance would write real data).
 import "dotenv/config";
 import { execFileSync, spawn } from "node:child_process";
-import { readFileSync, mkdtempSync } from "node:fs";
+import { readFileSync, mkdtempSync, existsSync, realpathSync, rmSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
 import { encodeOpusFrames, createOpusDecoder, rms, FRAME_MS } from "./voice/engines.js";
 
-const BASE = process.env.VOICE_SIM_URL ?? "http://127.0.0.1:8000";
+if (process.env.VOICE_SIM_URL) { console.error("Refusing: VOICE_SIM_URL is not supported; the sim boots its own test instance on a DB copy."); process.exit(2); }
+const LIVE_DB = resolvePath("./data/brain.sqlite");
+if (process.env.BRAIN_DB && (!existsSync(process.env.BRAIN_DB) || realpathSync(process.env.BRAIN_DB) === realpathSync(LIVE_DB))) { console.error("Refusing: BRAIN_DB must be a copy, not ./data/brain.sqlite"); process.exit(2); }
+const SIM_DIR = mkdtempSync(join(tmpdir(), "voice-sim-db-"));
+const SIM_DB = process.env.BRAIN_DB ?? join(SIM_DIR, "brain.sqlite");
+if (!process.env.BRAIN_DB) execFileSync("sqlite3", [LIVE_DB, `.backup '${SIM_DB}'`]);
+if (!existsSync(SIM_DB) || realpathSync(SIM_DB) === realpathSync(LIVE_DB)) { console.error("Refusing: BRAIN_DB must be a copy, not ./data/brain.sqlite"); process.exit(2); }
+const SIM_PORT = 8100, SIM_ADMIN = 8101, SIM_API = 3433;
+const SIM_ENV = { ...process.env, BRAIN_DB: SIM_DB, VOICE_PORT: String(SIM_PORT), VOICE_ADMIN_PORT: String(SIM_ADMIN), VOICE_HOST: "127.0.0.1",
+  WHISPER_PORT: "8278", VOICE_API_URL: `http://127.0.0.1:${SIM_API}`, PORT: String(SIM_API), VOICE_LOCK_FILE: join(SIM_DIR, "voice.pid"), VOICE_STATUS_FILE: join(SIM_DIR, "voice-status.json") };
+process.env.VOICE_SIM_ADMIN_PORT = String(SIM_ADMIN);
+const BASE = `http://127.0.0.1:${SIM_PORT}`;
+let server: ReturnType<typeof spawn> | undefined, api: ReturnType<typeof spawn> | undefined;
+async function bootServer() {
+  for (const port of [SIM_PORT, SIM_API]) if (await fetch(`http://127.0.0.1:${port}/health`).then(() => true, () => false)) throw new Error(`port ${port} already in use`);
+  // Test API on the DB copy: the voice brain POSTs /ideas here, never to the live API on 3333.
+  api = spawn("node_modules/.bin/tsx", ["apps/api/src/server.ts"], { env: SIM_ENV, stdio: ["ignore", "ignore", "ignore"] });
+  for (let i = 0; i < 60 && !(await fetch(`http://127.0.0.1:${SIM_API}/health`).then(r => r.ok, () => false)); i++) await new Promise(r => setTimeout(r, 1000));
+  if (!(await fetch(`http://127.0.0.1:${SIM_API}/health`).then(r => r.ok, () => false))) throw new Error("test API did not start");
+  server = spawn("node_modules/.bin/tsx", ["apps/api/src/voice/voice-server.ts"], { env: SIM_ENV, stdio: ["ignore", "pipe", "pipe"] });
+  let out = ""; server.stdout!.on("data", d => out += d); server.stderr!.on("data", d => out += d);
+  for (let i = 0; i < 120; i++) {
+    if (/listening on/.test(out)) { console.log(`test instance up on ${BASE} (DB copy ${SIM_DB})`); return; }
+    if (server.exitCode !== null) break; await new Promise(r => setTimeout(r, 1000));
+  }
+  throw new Error("test voice-server did not start: " + out.split("\n").filter(l => !/token/i.test(l)).slice(-5).join(" | "));
+}
+async function stopServer() {
+  for (const c of [server, api]) if (c && c.exitCode === null) { c.kill("SIGTERM"); await new Promise(r => { c.once("exit", r); setTimeout(r, 10_000); }); }
+  if (!process.env.BRAIN_DB) rmSync(SIM_DIR, { recursive: true, force: true });
+}
 const TOKEN = process.env.VOICE_TOKEN ?? "";
 const DEVICE = process.env.VOICE_SIM_DEVICE ?? "d0:cf:13:05:43:f8";
 const TOOLS = join(homedir(), "Projects/voice-tools");
@@ -64,6 +97,7 @@ const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/
 function wordAcc(ref: string, hyp: string) { const h = new Set(words(hyp)); const r = words(ref); return r.filter(w => h.has(w)).length / r.length; }
 
 async function main() {
+  await bootServer();
   // Negative auth checks
   const badOta = await fetch(BASE + "/xiaozhi/ota/", { method: "POST", headers: { "Device-Id": "00:11:22:33:44:55", "content-type": "application/json" }, body: "{}" });
   check("OTA rejects unknown device", badOta.status === 403, `status=${badOta.status}`);
@@ -231,7 +265,7 @@ async function main() {
   {
     const t0 = Date.now();
     const r = await new Promise<{ code: number | null; err: string }>(resolve => {
-      const c = spawn("npx", ["tsx", "apps/api/src/voice/voice-server.ts"], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+      const c = spawn("npx", ["tsx", "apps/api/src/voice/voice-server.ts"], { env: SIM_ENV, stdio: ["ignore", "pipe", "pipe"] });
       let err = ""; c.stderr.on("data", d => err += d); c.stdout.on("data", d => err += d);
       const kill = setTimeout(() => c.kill("SIGKILL"), 30_000);
       c.on("exit", code => { clearTimeout(kill); resolve({ code, err }); });
@@ -239,7 +273,8 @@ async function main() {
     const health = await fetch(BASE + "/health").then(x => x.status, () => -1);
     check("[single instance] second instance exits with clear message, first still healthy", r.code === 3 && /already running/.test(r.err) && health === 200, `exit=${r.code} in ${Date.now() - t0}ms health=${health} msg="${r.err.trim().split("\n")[0]}"`);
   }
+  await stopServer();
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 }
-main().catch(e => { console.error(e); console.log(`\n${pass} passed, ${fail + 1} failed`); process.exit(1); });
+main().catch(async e => { console.error(e); await stopServer().catch(() => {}); console.log(`\n${pass} passed, ${fail + 1} failed`); process.exit(1); });
