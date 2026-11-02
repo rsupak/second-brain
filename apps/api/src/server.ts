@@ -28,6 +28,7 @@ import { researchRoutes } from "./research-routes.js";
 import { skillsRoutes } from "./skills-routes.js";
 import { conversationsRoutes } from "./conversations-routes.js";
 import { chatRoutes } from "./chat-routes.js";
+import { systemStatusRoutes } from "./system-status.js";
 import { addCrossSiteGuard } from "./security.js";
 import { createResearchJobStore } from "./research-jobs.js";
 
@@ -235,6 +236,7 @@ researchDb.pragma("busy_timeout = 5000");
 app.register(researchRoutes, { db: researchDb });
 app.register(skillsRoutes, { db: researchDb });
 app.register(conversationsRoutes, { db: researchDb });
+app.register(systemStatusRoutes, { db: researchDb });
 app.register(chatRoutes, { db: researchDb, createIdea: async (title, content) => { const r = createUserIdea(title, content, app.log); return { id: r.idea.id, title: r.idea.title }; } });
 
 async function start() {
