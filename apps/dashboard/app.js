@@ -517,7 +517,9 @@ async function systemStatus() {
   const services = el("div", { class: "card" }, el("h3", {}, "Services (launchd)"), part(s.services, rows => el("table", {},
     el("tr", {}, el("th", {}, "service"), el("th", {}, "state"), el("th", {}, "pid"), el("th", {}, "last exit")),
     ...rows.map(x => el("tr", {}, el("td", {}, x.name), el("td", {}, x.running ? pill("ok") : el("span", { class: "pill bad" }, x.loaded ? "stopped" : "not loaded")), el("td", {}, x.pid ?? "—"), el("td", {}, x.lastExit ?? "—")))
-  )), el("div", { class: "small muted" }, `API pid ${s.api.pid}, up ${Math.round(s.api.uptimeS / 60)} min`));
+  )), el("div", { class: "small muted" }, `API pid ${s.api.pid}, up ${Math.round(s.api.uptimeS / 60)} min`),
+    s.tasks ? part(s.tasks, c => el("div", { class: "small" }, el("a", { href: "#/tasks" }, "Tasks"), `: ${c.open} open, ${c.dueToday} due today, ${c.overdue} overdue`)) : null,
+    s.calendar ? el("div", { class: "small muted" }, `Calendar: ${s.calendar.configured ? "connected (read-only)" : "not configured"}`) : null);
   const mem = s.memory;
   const memory = el("div", { class: "card" }, el("h3", {}, `Memory (${fmtBytes(mem.totalBytes)})`),
     part(mem.vm, m => kv([["free", fmtBytes(m.free)], ["active", fmtBytes(m.active)], ["inactive (reclaimable)", fmtBytes(m.inactive)], ["wired", fmtBytes(m.wired)], ["compressed", fmtBytes(m.compressed)]])),
@@ -564,6 +566,32 @@ async function systemStatus() {
   refreshTimer = setTimeout(() => { if (location.hash === "#/status") route(); }, STATUS_POLL_MS);
 }
 
+// ---------- tasks ----------
+async function tasksPage() {
+  const r = await api("/tasks?status=all");
+  if (location.hash !== "#/tasks") return;
+  if (!r.ok) return render(el("h2", {}, "Tasks"), errorBox(`GET /tasks failed (${r.status})`));
+  const { today, counts, tasks } = r.body;
+  const patch = async (id, body) => { const x = await api(`/tasks/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); if (!x.ok) alert(`Update failed (${x.status})`); route(); };
+  const title = el("input", { type: "text", placeholder: "New task, e.g. call the plumber", maxlength: "300", style: "width:50%" });
+  const due = el("input", { type: "text", placeholder: "due (optional): tomorrow, Friday, 2026-11-20", maxlength: "40" });
+  const add = el("form", { class: "card", onsubmit: async (e) => { e.preventDefault(); if (!title.value.trim()) return;
+    const x = await api("/tasks", JSON_POST({ title: title.value.trim(), ...(due.value.trim() ? { due: due.value.trim() } : {}) }));
+    if (!x.ok) return alert(x.body && x.body.error ? x.body.error : `Add failed (${x.status})`); route(); } }, title, " ", due, " ", el("button", { type: "submit" }, "Add"));
+  const row = t => el("tr", {},
+    el("td", {}, el("input", { type: "checkbox", checked: t.status === "done" ? "checked" : null, onchange: () => patch(t.id, { status: t.status === "done" ? "open" : "done" }) })),
+    el("td", { style: t.status === "done" ? "text-decoration:line-through;opacity:.6" : "" }, t.title),
+    el("td", {}, t.due ? el("span", { class: t.overdue ? "pill bad" : t.due === today ? "pill running" : "small" }, t.overdue ? `overdue ${t.due}` : t.due === today ? "today" : t.due) : el("span", { class: "muted" }, "—")),
+    el("td", { class: "small muted" }, t.source),
+    el("td", {}, el("button", { onclick: () => { const d = prompt("Due date (YYYY-MM-DD, tomorrow, Friday) or empty to clear", t.due || ""); if (d !== null) patch(t.id, { due: d.trim() || null }); } }, "Due"), " ",
+      el("button", { onclick: () => { const n = prompt("Rename task", t.title); if (n && n.trim()) patch(t.id, { title: n.trim() }); } }, "Rename"), " ",
+      el("button", { onclick: () => { if (confirm(`Delete "${t.title}"?`)) patch(t.id, { status: "deleted" }); } }, "Delete")));
+  const open = tasks.filter(t => t.status === "open"), done = tasks.filter(t => t.status === "done");
+  render(el("h2", {}, "Tasks ", el("span", { class: "small muted" }, `${counts.open} open · ${counts.dueToday} due today · ${counts.overdue} overdue · ${counts.done} done`)),
+    add, el("div", { class: "card" }, el("h3", {}, "Open"), open.length ? el("table", {}, ...open.map(row)) : el("div", { class: "muted" }, "Nothing open. Say “Bailey, add a task to …” or use the form.")),
+    done.length ? el("div", { class: "card" }, el("h3", {}, "Done"), el("table", {}, ...done.slice(0, 30).map(row))) : null);
+}
+
 // ---------- router ----------
 async function route() {
   clearTimeout(refreshTimer);
@@ -580,6 +608,7 @@ async function route() {
     else if (h === "#/ideas") await ideas();
     else if (h === "#/jobs") await jobs();
     else if (h === "#/status") await systemStatus();
+    else if (h === "#/tasks") await tasksPage();
     else await overview();
   } catch (e) { render(errorBox(`Error: ${e && e.message ? e.message : e}`)); }
 }
