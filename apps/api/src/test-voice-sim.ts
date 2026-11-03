@@ -12,6 +12,7 @@ import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
 import { encodeOpusFrames, createOpusDecoder, rms, FRAME_MS } from "./voice/engines.js";
+import { isFarewell } from "./voice/farewell.js";
 
 if (process.env.VOICE_SIM_URL) { console.error("Refusing: VOICE_SIM_URL is not supported; the sim boots its own test instance on a DB copy."); process.exit(2); }
 const LIVE_DB = resolvePath("./data/brain.sqlite");
@@ -306,6 +307,39 @@ async function main() {
     check(`[tts cap] long announce cut at <= ${capMs / 1000}s`, res.status === 200 && secs <= capMs / 1000 + 0.2 && secs > capMs / 1000 - 1.5, `status=${res.status} audio=${secs.toFixed(2)}s`);
   }
   ws.close();
+
+  // ---------- farewell: "Bye Bailey" -> short goodbye, then the server closes the socket (firmware -> Idle / wake word) ----------
+  {
+    for (const t of ["Bye Bailey", "Bye, Bailey.", "Goodbye Bailey!", "bye baili", "That's all, Bailey.", "Good night, Bailey.", "Okay, bye Bailey, thanks.", "Bailey, goodbye.", "Thanks Bailey, bye."])
+      check(`[farewell] detects ${JSON.stringify(t)}`, isFarewell(t));
+    for (const t of ["Can you say bye to my friend Bailey later?", "Remind me to say goodbye to Bailey tomorrow", "Bye.", "What is the bye week in the NFL, Bailey?", "Bailey, what time is it?", "goodbye bailey and also add a task"])
+      check(`[farewell] not a farewell: ${JSON.stringify(t)}`, !isFarewell(t));
+    const hdr = { Authorization: `Bearer ${TOKEN}`, "Protocol-Version": "1", "Device-Id": DEVICE, "Client-Id": "sim-uuid" };
+    const helloOf = (w: WebSocket) => new Promise<any>(r => { w.once("message", d => r(JSON.parse(d.toString()))); w.send(JSON.stringify({ type: "hello", version: 1, features: { mcp: true }, transport: "websocket", audio_params: { format: "opus", sample_rate: 16000, channels: 1, frame_duration: 60 } })); });
+    const { ws: fw } = await connect(hdr);
+    if (!fw) { check("[farewell] ws connects", false); } else {
+      await helloOf(fw);
+      const closed = new Promise<{ code: number; at: number }>(r => fw.once("close", code => r({ code, at: Date.now() })));
+      const r = await utterance(fw, "Bye, Bailey.", 60_000);
+      const stopAt = Date.now();
+      const stt = r.msgs.find(m => m.type === "stt"); const sents = r.msgs.filter(m => m.type === "tts" && m.state === "sentence_start").map(m => m.text);
+      check("[farewell] stt + short spoken farewell, no LLM answer", !!stt && sents.join(" ") === "Bye for now." && r.out.length > 16000 * 2 * 0.3, `${stt?.text} -> ${sents.join(" | ")} ${(r.out.length / 32000).toFixed(2)}s`);
+      check("[farewell] tts start ... stop order", r.msgs.filter(m => m.type === "tts")[0]?.state === "start" && r.msgs.filter(m => m.type === "tts").at(-1)?.state === "stop");
+      // Firmware (auto mode) answers tts stop with listen start; the server must not reopen listening before closing.
+      if (fw.readyState === WebSocket.OPEN) fw.send(JSON.stringify({ type: "listen", state: "start", mode: "auto" }));
+      const c = await Promise.race([closed, new Promise<{ code: number; at: number }>(x => setTimeout(() => x({ code: -1, at: 0 }), 5000))]);
+      check("[farewell] server closes the socket (code 1000) shortly after tts stop", c.code === 1000 && c.at - stopAt < 2500, `code=${c.code} after=${c.at ? c.at - stopAt : "-"}ms`);
+      check("[farewell] listen start after farewell ignored, nothing new sent", r.msgs.length > 0 && /listen start ignored \(closing after farewell\)/.test(serverOut));
+      // Next wake ("Hi Bailey") = fresh connection + hello; a normal turn must work.
+      const { ws: nw } = await connect(hdr);
+      if (!nw) check("[farewell] reconnect after farewell", false); else {
+        const h2 = await helloOf(nw);
+        const r2 = await utterance(nw, "What time is it?", 60_000);
+        check("[farewell] reconnect (next wake) gets hello + answered turn", h2.type === "hello" && r2.msgs.some(m => m.type === "stt") && r2.out.length > 0, r2.msgs.filter(m => m.type === "stt").map(m => m.text).join());
+        nw.close();
+      }
+    }
+  }
 
   // ---------- single instance: a second service must refuse to start ----------
   {
