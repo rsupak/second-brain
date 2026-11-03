@@ -1,6 +1,7 @@
 // Local xiaozhi-esp32 compatible voice service (WebSocket protocol v1 + OTA config endpoint).
 // Protocol ref: github.com/78/xiaozhi-esp32 @ aab98abd (docs/websocket.md,
 // main/protocols/websocket_protocol.cc, main/ota.cc, main/application.cc).
+import { isFarewell, FAREWELL_REPLY } from "./farewell.js";
 import "dotenv/config";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { networkInterfaces } from "node:os";
@@ -30,6 +31,8 @@ const PORT = Number(process.env.VOICE_PORT ?? 8000);
 const HOST = process.env.VOICE_HOST ?? lanIPv4() ?? "127.0.0.1";
 const PUBLIC_WS = process.env.VOICE_PUBLIC_WS_URL ?? `ws://${HOST}:${PORT}/xiaozhi/v1/`;
 const MAX_UTTERANCE_MS = 30_000;
+// After the farewell, wait for the device to drain its ~300 ms frame lead before closing the socket.
+const FAREWELL_CLOSE_MS = Number(process.env.VOICE_FAREWELL_CLOSE_MS ?? 700);
 // Echo guard: drop mic audio for this long after a spoken reply ends (speaker tail/room echo re-triggering auto mode). 0 disables.
 // Not applied after an aborted reply (barge-in keeps the interrupting speech) or after the silent ignore path (no audio played).
 const ECHO_GUARD_MS = Math.max(0, Number(process.env.VOICE_ECHO_GUARD_MS ?? 400) || 0);
@@ -195,7 +198,7 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
   log("connected", deviceId, clientId, sessionId);
   const ds = dev(deviceId); ds.connected = true; ds.sessions++; ds.connectedAt = Date.now(); writeStatus();
   let listenStartAt = 0, firstFrameAt = 0;
-  let echoUntil = 0, echoDropped = 0, spokeAt = 0;
+  let echoUntil = 0, echoDropped = 0, spokeAt = 0, closingForFarewell = false;
   const announce = async (text: string): Promise<boolean> => {
     if (busy || ws.readyState !== ws.OPEN) return false;
     busy = true; listening = false; abortFlag = false; pcm = []; pcmMs = 0;
@@ -261,6 +264,17 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
       const { text, reason } = filterTranscript(rawText);
       if (!text) { log(`ignored transcript (${reason}):`, JSON.stringify(rawText)); idle(); return; }
       send({ type: "stt", text });
+      if (isFarewell(text)) {
+        // "Bye Bailey": short farewell, then close the WebSocket. Firmware 2.5.3 OnDisconnected -> OnAudioChannelClosed ->
+        // kDeviceStateIdle (wake word on, no auto-reconnect); the next "Hi Bailey" reopens the channel with a fresh hello.
+        log("farewell", JSON.stringify(text));
+        send({ type: "llm", emotion: "happy", text: "😊" });
+        t.tts = await speak(FAREWELL_REPLY);
+        listening = false; closingForFarewell = true;
+        log(`farewell: closing session in ${FAREWELL_CLOSE_MS}ms`);
+        setTimeout(() => { try { ws.close(1000, "bye"); } catch {} }, FAREWELL_CLOSE_MS);
+        return;
+      }
       const t1 = Date.now();
       // Exploration brain: idea capture, open/confirm/recap, grounded answers, notes, skill, evaluation, close; else a general answer.
       const out = await explorer.handle(deviceId, text);
@@ -283,7 +297,7 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
 
   ws.on("message", (data, isBinary) => {
     if (isBinary) {
-      if (!helloDone || !listening || busy) return;
+      if (!helloDone || !listening || busy || closingForFarewell) return;
       if (echoUntil && Date.now() < echoUntil) { echoDropped++; return; }
       let frame: Buffer;
       try { frame = decoder.decode(data as Buffer); } catch { return; }
@@ -314,6 +328,7 @@ function session(ws: WebSocket, deviceId: string, clientId: string) {
         break;
       case "listen":
         if (msg.state === "start") {
+          if (closingForFarewell) { log("listen start ignored (closing after farewell)"); break; }
           log("listen start", msg.mode ?? "manual"); echoDropped = 0;
           // The device re-opens the mic ~300 ms after tts stop while its speaker still drains the frame lead, so the window runs from listen start too.
           if (spokeAt && Date.now() - spokeAt < 2000) echoUntil = Math.max(echoUntil, Date.now() + ECHO_GUARD_MS);
