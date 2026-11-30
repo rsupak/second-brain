@@ -826,12 +826,222 @@ async function commandCenterPage() {
   refreshTimer = setTimeout(poll, 4000);
 }
 
+// ---------- Bailey M3: voice-first dashboard (#/dashboard) + approvals queue (#/operations) ----------
+// Real data only: /command-center, /tasks/briefing, /approvals, /health. Where nothing feeds a panel yet it says so.
+// Voice is a visual placeholder until milestone 2. Approving or rejecting only RECORDS the decision; nothing is sent or run.
+const BL_TZ = "America/Chicago";
+const blTime = (ms) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: BL_TZ });
+const blDay = (ms) => new Date(ms).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: BL_TZ });
+function blWhen(ms) {
+  if (ms == null || !Number.isFinite(ms)) return "—";
+  const today = new Date().toLocaleDateString("en-US", { timeZone: BL_TZ });
+  return new Date(ms).toLocaleDateString("en-US", { timeZone: BL_TZ }) === today ? blTime(ms) : `${blDay(ms)} ${blTime(ms)}`;
+}
+function blGreeting(d = new Date()) {
+  const h = Number(d.toLocaleString("en-US", { hour: "numeric", hour12: false, timeZone: BL_TZ })) % 24;
+  return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+}
+function blCard(label, right, ...body) {
+  return el("div", { class: "bl-card" }, el("div", { class: "bl-h" }, el("span", { class: "bl-lbl" }, label), right != null ? el("span", { class: "bl-lbl" }, right) : null), ...body);
+}
+function blItem(dot, title, sub, href) {
+  return el("div", { class: "bl-item" }, el("div", { class: "bl-dot " + (dot || "") }),
+    el("div", {}, el("div", { class: "bl-title" }, href ? el("a", { href }, title) : title), sub ? el("div", { class: "bl-sub" }, sub) : null));
+}
+function blTopMeta(healthy) {
+  const now = Date.now();
+  return el("div", { class: "bl-topmeta" },
+    el("span", {}, el("span", { class: "dot" + (healthy ? "" : " bad") }), `Local · ${location.port || "80"}`),
+    el("span", {}, blDay(now)), el("strong", {}, `${blTime(now)} CT`));
+}
+const BL_KIND = { message: "Message", memory: "Remember", local_action: "Local action", ingest: "Ingest", other: "Other" };
+const BL_SVG = "http://www.w3.org/2000/svg";
+function blSvg(tag, attrs) { const n = document.createElementNS(BL_SVG, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v)); return n; }
+function blVoiceRing() {
+  // Static placeholder ring (milestone 2 wires real idle/listening/thinking/speaking states).
+  const svg = blSvg("svg", { viewBox: "0 0 200 200", "aria-hidden": "true" });
+  svg.append(blSvg("circle", { cx: 100, cy: 100, r: 92, fill: "none", stroke: "rgba(126,207,209,.10)", "stroke-width": 1 }),
+    blSvg("circle", { cx: 100, cy: 100, r: 78, fill: "none", stroke: "rgba(126,207,209,.28)", "stroke-width": 1.5, "stroke-dasharray": "2 6" }),
+    blSvg("circle", { cx: 100, cy: 100, r: 62, fill: "rgba(18,22,29,.9)", stroke: "rgba(232,236,241,.13)", "stroke-width": 1 }));
+  return el("div", { class: "bl-ring" }, svg, el("div", { class: "center" }, el("span", {}, "Voice"), el("span", {}, "not connected")));
+}
+function blVoiceRail() {
+  return el("div", { class: "bl-card bl-rail" },
+    blVoiceRing(),
+    el("h2", {}, "Jessica"),
+    el("div", { class: "bl-sub" }, "ElevenLabs · eleven_v4 · swappable"),
+    el("div", { style: "margin-top:10px" }, el("span", { class: "bl-flag" }, "Auto-listen: off"), el("span", { class: "bl-flag" }, "Barge-in: off")),
+    el("div", { class: "bl-hint" }, "Voice arrives in milestone 2. Nothing is listening on this page yet."),
+    el("div", { class: "bl-legend" }, el("span", { class: "on" }, "○ Idle"), el("span", {}, "○ Listening"), el("span", {}, "○ Thinking"), el("span", {}, "○ Speaking")));
+}
+function blTranscriptStrip(text) {
+  return el("div", { class: "bl-strip", id: "bl-strip" }, el("span", { class: "bl-lbl" }, "Text only"),
+    el("span", { class: "who" }, "Bailey"), el("span", { class: "txt" }, text || "—"), el("span", { class: "state" }, "Voice · milestone 2"));
+}
+function blRemoveStrip() { const s = document.getElementById("bl-strip"); if (s) s.remove(); }
+
+async function baileyDashboardPage() {
+  const [cr, br, ar, hr] = await Promise.all([api("/command-center"), api("/tasks/briefing"), api("/approvals?status=pending"), api("/health")]);
+  if (location.hash !== "#/dashboard") return;
+  if (!cr.ok) return render(errorBox(`GET /command-center failed (${cr.status})`));
+  const d = cr.body;
+  const brief = br.ok ? br.body : null;
+  const pending = ar.ok ? ar.body.approvals : [];
+  const now = new Date();
+
+  // Briefing sentence built only from real data.
+  const parts = [`${blGreeting(now)}, Richard. It is ${blTime(now.getTime())}.`];
+  const sources = [];
+  if (ar.ok) { sources.push("Approvals"); if (pending.length) parts.push(`${pending.length === 1 ? "One item is" : `${pending.length} items are`} waiting on your decision.`); }
+  if (brief && brief.text) { sources.push("Tasks"); parts.push(brief.text); }
+  const cal = d.calendar || { configured: false, today: [], tomorrow: [] };
+  if (cal.configured) {
+    sources.push("Calendar");
+    const next = (cal.today || []).filter(e => e.allDay || Date.parse(e.end) > now.getTime())[0];
+    if (next) parts.push(next.allDay ? `Today: ${next.title}.` : `Next on the calendar: ${next.title} at ${blTime(Date.parse(next.start))}.`);
+    else parts.push("Nothing else is on the calendar today.");
+  }
+  const ask = pending.length ? "Shall I open the approvals queue, sir?" : null;
+  const askEl = ask ? el("span", { class: "ask" }, ask) : null;
+  const actions = ask ? el("div", { class: "bl-actions" },
+    el("a", { class: "bl-btn", href: "#/operations" }, "Open approvals"),
+    el("button", { class: "bl-btn ghost", type: "button", onclick: () => { askEl.remove(); actions.remove(); } }, "Not now")) : null;
+  const briefing = el("div", { class: "bl-card" },
+    el("div", { class: "bl-h" }, el("span", { class: "bl-lbl accent" }, `${blGreeting(now).replace("Good ", "")} briefing`), el("span", { class: "bl-lbl" }, `generated ${blTime(d.generatedAt)}`)),
+    el("div", { class: "bl-quote" }, parts.join(" "), askEl),
+    actions,
+    el("div", { class: "bl-chips" }, el("span", { class: "bl-lbl" }, "Briefing sources"), ...(sources.length ? sources : ["none yet"]).map(s => el("span", { class: "bl-chip" }, s))));
+
+  // Needs you: pending approvals + overdue / due-today tasks.
+  const needs = [];
+  for (const a of pending.slice(0, 5)) needs.push(blItem("warn", a.title, `${BL_KIND[a.kind] || a.kind} · proposed by ${a.proposedBy} · ${blWhen(a.createdAt)}`, "#/operations"));
+  if (brief) {
+    for (const t of brief.overdue || []) needs.push(blItem("alert", t.title, `Overdue · was due ${t.due}`, "#/tasks"));
+    for (const t of brief.dueToday || []) needs.push(blItem("", t.title, "Task due today", "#/tasks"));
+  }
+  const needsCard = blCard("Needs you", String(needs.length),
+    needs.length ? el("div", {}, ...needs) : el("div", { class: "bl-empty" }, ar.ok && br.ok ? "Nothing needs you right now." : "Could not load approvals or tasks."),
+    pending.length > 5 ? el("div", { class: "bl-sub" }, el("a", { href: "#/operations" }, `+${pending.length - 5} more in Operations`)) : null);
+
+  // Today: real calendar events (today, then tomorrow).
+  const evLine = (e, dayLabel) => blItem(dayLabel ? "idle" : "ok", `${e.allDay ? "All day" : blTime(Date.parse(e.start))} · ${e.title}`, [dayLabel, e.location].filter(Boolean).join(" · ") || null);
+  const todayBody = !cal.configured ? el("div", { class: "bl-empty" }, "Calendar is not connected.")
+    : cal.error && !(cal.today || []).length && !(cal.tomorrow || []).length ? el("div", { class: "bl-empty" }, "Calendar is unavailable right now.")
+    : el("div", {},
+        ...((cal.today || []).length ? cal.today.map(e => evLine(e, null)) : [el("div", { class: "bl-empty" }, "Nothing on the calendar today.")]),
+        ...(cal.tomorrow || []).slice(0, 3).map(e => evLine(e, "Tomorrow")),
+        cal.stale ? el("div", { class: "bl-sub" }, "Calendar data may be out of date.") : null);
+  const todayCard = blCard("Today", blDay(now.getTime()), todayBody);
+
+  // Projects: cards replace the towers (towers stay on #/command until cutover).
+  const projects = d.projects || [];
+  const recency = (p) => p.recency && p.recency.source === "git" ? `git activity ${p.recency.days}d ago` : p.recency && p.recency.source === "edit" ? `edited ${p.recency.days}d ago` : "no activity date";
+  const projCard = blCard("Projects", "Local status",
+    projects.length ? el("div", { class: "bl-projects" }, ...projects.map(p => el("div", { class: "bl-proj" },
+      el("span", { class: `bl-pill ${p.status}` }, p.status),
+      el("h3", {}, p.name),
+      el("div", { class: "bl-sub" }, p.nextStep || p.description || "No next step set."),
+      el("div", { class: "bl-sub" }, recency(p)))))
+      : el("div", { class: "bl-empty" }, "No projects yet."),
+    el("div", { class: "bl-sub", style: "margin-top:8px" }, el("a", { href: "#/command" }, "Edit projects in Command")));
+
+  // System + credits (real manual usage snapshot; ElevenLabs not tracked locally yet).
+  const u = d.usage;
+  const host = d.host;
+  const sys = blCard("System · credits", null,
+    u ? el("div", {},
+        el("div", { class: "bl-kv" }, el("span", {}, "Weekly assistant usage"), el("span", { class: "v" }, `${u.percentUsed}%`)),
+        el("div", { class: "bl-meter" }, el("div", { class: u.tone === "red" ? "red" : u.tone === "amber" ? "amber" : "", style: `width:${Math.max(0, Math.min(100, u.percentUsed))}%` })),
+        el("div", { class: "bl-sub" }, `Snapshot as of ${blWhen(u.asOf)} · ${u.source}`))
+      : el("div", { class: "bl-empty" }, "No usage snapshot recorded yet."),
+    el("div", { class: "bl-kv" }, el("span", {}, "ElevenLabs characters"), el("span", { class: "v" }, "not tracked yet")),
+    host ? el("div", { class: "bl-kv" }, el("span", {}, "Mac mini load / memory"), el("span", { class: "v" }, `${host.cpu.loadPct}% · ${host.memory.usedPct}%`)) : null,
+    el("div", { class: "bl-box" }, hr.ok ? `Second Brain healthy on this Mac mini · Fastify · SQLite · ${location.host} · local only` : `Health check failed (${hr.status})`,
+      el("div", {}, `${(d.counts || {}).ideas ?? 0} ideas · ${(d.counts || {}).memories ?? 0} memories · ${((d.counts || {}).skills || {}).ready ?? 0} skills ready`)));
+
+  const team = blCard("Team · voice", null,
+    el("div", { class: "bl-empty" }, "Bot team status isn't connected to the Second Brain yet, so nothing is shown here rather than guessed."),
+    el("div", { class: "bl-sub" }, "Proposals from any bot appear in Operations as soon as they are posted to /approvals."));
+
+  blRemoveStrip();
+  render(blTopMeta(hr.ok),
+    el("div", { class: "bl-grid" },
+      el("div", { class: "bl-col" }, blVoiceRail()),
+      el("div", { class: "bl-col" }, briefing, el("div", { class: "bl-split" }, needsCard, todayCard), projCard),
+      el("div", { class: "bl-col" }, sys, team)));
+  document.body.append(blTranscriptStrip(parts.join(" ")));
+  refreshTimer = setTimeout(() => { if (location.hash === "#/dashboard") baileyDashboardPage(); }, 30000);
+}
+
+let blOpsNotice = null;
+async function operationsPage() {
+  const [pr, dr, cr] = await Promise.all([api("/approvals?status=pending"), api("/approvals?status=all&limit=40"), api("/command-center")]);
+  if (location.hash !== "#/operations") return;
+  if (!pr.ok) return render(errorBox(`GET /approvals failed (${pr.status})`));
+  const pending = pr.body.approvals;
+  const decided = (dr.ok ? dr.body.approvals : []).filter(a => a.status !== "pending").sort((a, b) => (b.decidedAt || 0) - (a.decidedAt || 0)).slice(0, 10);
+
+  const decide = async (a, to, btns) => {
+    btns.forEach(b => { b.disabled = true; });
+    const r = await api(`/approvals/${encodeURIComponent(a.id)}/${to}`, JSON_POST({}));
+    if (r.ok) blOpsNotice = el("div", { class: "notice ok" }, `${to === "approve" ? "Approved" : "Rejected"}: ${a.title}. Recorded only — nothing was sent or run.`);
+    else if (r.status === 409) blOpsNotice = el("div", { class: "notice warn" }, `"${a.title}" was already ${r.body && r.body.approval ? r.body.approval.status : "decided"}; nothing changed.`);
+    else blOpsNotice = el("div", { class: "notice bad" }, `Could not record the decision (HTTP ${r.status}).`);
+    operationsPage();
+  };
+  const card = (a) => {
+    const approve = el("button", { class: "bl-btn", type: "button" }, "Approve");
+    const reject = el("button", { class: "bl-btn ghost", type: "button" }, "Reject");
+    approve.addEventListener("click", () => decide(a, "approve", [approve, reject]));
+    reject.addEventListener("click", () => decide(a, "reject", [approve, reject]));
+    return el("div", { class: "bl-appr" },
+      el("div", { class: "row1" }, el("span", { class: "bl-title" }, a.title), el("span", { class: `bl-pill ${a.kind}` }, BL_KIND[a.kind] || a.kind)),
+      a.detail ? el("div", { class: "detail" }, a.detail) : null,
+      el("div", { class: "bl-sub" }, `Proposed by ${a.proposedBy}${a.source ? ` · ${a.source}` : ""} · ${blWhen(a.createdAt)}`),
+      el("div", { class: "bl-actions" }, approve, reject));
+  };
+  const queue = blCard("Approvals queue", "Draft-first",
+    blOpsNotice,
+    pending.length ? el("div", {}, ...pending.map(card)) : el("div", { class: "bl-empty" }, "No proposals waiting. When Bailey or a bot drafts something that needs your OK, it shows up here."),
+    el("div", { class: "bl-h", style: "margin-top:14px" }, el("span", { class: "bl-lbl" }, "Decided recently"), null),
+    decided.length ? el("div", {}, ...decided.map(a => blItem(a.status === "approved" ? "ok" : "idle", `${a.status === "approved" ? "Approved" : "Rejected"}: ${a.title}`, `${BL_KIND[a.kind] || a.kind} · ${blWhen(a.decidedAt)}`)))
+      : el("div", { class: "bl-empty" }, "No decisions yet."));
+  blOpsNotice = null;
+
+  // Activity: existing Command Center feed (tasks, memories, conversations) + approval events.
+  const kinds = { task_created: "Task added", task_completed: "Task done", memory: "Memory saved", conversation: "Conversation" };
+  const events = [];
+  for (const f of (cr.ok ? cr.body.feed : []) || []) events.push({ at: f.at, title: f.title, sub: [kinds[f.kind] || f.kind, f.detail].filter(Boolean).join(" · "), href: f.href, idle: false });
+  for (const a of dr.ok ? dr.body.approvals : []) {
+    events.push({ at: a.createdAt, title: `${a.proposedBy} proposed: ${a.title}`, sub: `${BL_KIND[a.kind] || a.kind} · approvals queue`, href: null, idle: false });
+    if (a.decidedAt) events.push({ at: a.decidedAt, title: `You ${a.status}: ${a.title}`, sub: "Decision recorded · nothing executed", href: null, idle: true });
+  }
+  events.sort((x, y) => y.at - x.at);
+  const timeline = blCard("Agent activity", "Local data",
+    events.length ? el("div", { class: "bl-tl" }, ...events.slice(0, 25).map(e => el("div", { class: "bl-tl-item" + (e.idle ? " idle" : "") },
+      el("div", { class: "bl-tl-time" }, blWhen(e.at)), el("div", { class: "bl-tl-dot" }),
+      el("div", {}, el("div", { class: "bl-title" }, e.href ? el("a", { href: e.href }, e.title) : e.title), e.sub ? el("div", { class: "bl-sub" }, e.sub) : null))))
+      : el("div", { class: "bl-empty" }, cr.ok ? "No recent activity yet." : `Could not load activity (HTTP ${cr.status}).`),
+    el("div", { class: "bl-sub", style: "margin-top:8px" }, "Worker job events are not in this timeline yet; see Jobs and Status."));
+
+  blRemoveStrip();
+  render(blTopMeta(true),
+    el("div", { class: "bl-card bl-opsbar" },
+      el("div", {}, el("div", { class: "bl-lbl accent" }, "Daily ops"), el("div", { class: "big" }, `${pending.length} ${pending.length === 1 ? "item" : "items"} waiting on your decision`)),
+      el("div", { class: "bl-flow" }, el("span", { class: "step" }, "Bots & Bailey"), "→", el("span", { class: "step" }, "Second Brain"), "→", el("span", { class: "step on" }, "You approve")),
+      el("div", { class: "right" }, el("div", { class: "bl-lbl" }, "Ask before acting"), "Nothing is sent or run until you say so. In this version, approving only records your decision.")),
+    el("div", { class: "bl-ops" }, queue, timeline));
+  refreshTimer = setTimeout(() => { if (location.hash === "#/operations") operationsPage(); }, 15000);
+}
+
 // ---------- router ----------
 async function route() {
   clearTimeout(refreshTimer);
   if (location.hash !== "#/ideas") lastAddNotice = null;
   const h = location.hash || "#/";
   document.body.classList.toggle("command-center", h === "#/command");
+  document.body.classList.toggle("bailey", h === "#/dashboard" || h === "#/operations");
+  if (h !== "#/dashboard") blRemoveStrip();
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("active",
     a.getAttribute("href") === h || (h.startsWith("#/idea/") && a.getAttribute("href") === "#/ideas") || (h.startsWith("#/skill/") && a.getAttribute("href") === "#/skills") || (h.startsWith("#/chat/") && a.getAttribute("href") === "#/chat")));
   try {
@@ -844,6 +1054,8 @@ async function route() {
     else if (h === "#/jobs") await jobs();
     else if (h === "#/status") await systemStatus();
     else if (h === "#/command") await commandCenterPage();
+    else if (h === "#/dashboard") await baileyDashboardPage();
+    else if (h === "#/operations") await operationsPage();
     else if (h === "#/tasks") await tasksPage();
     else await overview();
   } catch (e) { render(errorBox(`Error: ${e && e.message ? e.message : e}`)); }
