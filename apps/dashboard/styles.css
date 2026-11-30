@@ -55,3 +55,69 @@ button.secondary { background: #fff; color: var(--accent); }
 .code-block pre { margin: 0; padding: 8px; overflow-x: auto; white-space: pre; tab-size: 2; font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .copy-btn { font-size: 11px; padding: 1px 8px; }
 .mono-input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 2; }
+
+/* ---------- Command Center (hash #/command only; other pages keep the light theme) ---------- */
+body.command-center { background: #05070c; color: #cfe8ef; }
+body.command-center header { background: #070b12; border-bottom: 1px solid #12323a; }
+body.command-center header h1 { color: #3ee0ff; letter-spacing: .12em; text-transform: uppercase; font-size: 15px; }
+body.command-center nav a { color: #7b9aa3; }
+body.command-center nav a.active { color: #3ee0ff; text-shadow: 0 0 8px rgba(62,224,255,.6); }
+body.command-center main { max-width: 1280px; }
+body.command-center h2 { color: #3ee0ff; letter-spacing: .08em; text-transform: uppercase; font-weight: 600; }
+body.command-center h3 { color: #f5b942; letter-spacing: .06em; text-transform: uppercase; margin: 0 0 10px; font-size: 12px; }
+body.command-center a { color: #3ee0ff; }
+body.command-center .card { background: #0b1118; border: 1px solid #16343c; box-shadow: 0 0 18px rgba(62,224,255,.06) inset; }
+body.command-center .muted { color: #6d8a92; }
+body.command-center button { background: #0e2a32; border-color: #3ee0ff; color: #3ee0ff; }
+body.command-center button.secondary { background: transparent; color: #f5b942; border-color: #f5b942; }
+body.command-center input, body.command-center select, body.command-center textarea {
+  font: inherit; color: #cfe8ef; background: #070b12; border: 1px solid #1b3c45; border-radius: 4px; padding: 4px 8px;
+}
+body.command-center table { background: transparent; border-color: #16343c; }
+body.command-center th, body.command-center td { border-bottom-color: #16343c; }
+body.command-center th { background: #0a1218; color: #7b9aa3; }
+.cc-wrap { display: flex; flex-direction: column; gap: 14px; }
+.cc-counters { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
+.cc-counter { text-align: center; padding: 12px 8px; }
+.cc-counter .n { font-size: 28px; color: #3ee0ff; font-variant-numeric: tabular-nums; text-shadow: 0 0 12px rgba(62,224,255,.45); }
+.cc-counter .l { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #7b9aa3; }
+.cc-row { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; }
+@media (max-width: 900px) { .cc-row { grid-template-columns: 1fr; } }
+.cc-cal-item { padding: 6px 0; border-bottom: 1px solid #16343c; }
+.cc-cal-item:last-child { border-bottom: none; }
+.cc-feed { max-height: 360px; overflow: auto; }
+.cc-feed-item { padding: 6px 0; border-bottom: 1px solid #16343c; font-size: 13px; }
+.cc-skills { display: flex; flex-direction: column; gap: 6px; }
+.cc-skill { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid #16343c; }
+.cc-meters { display: flex; flex-direction: column; gap: 12px; }
+.cc-meter-track { height: 10px; background: #071016; border: 1px solid #1b3c45; border-radius: 6px; overflow: hidden; }
+.cc-meter-fill { height: 100%; background: linear-gradient(90deg, #3ee0ff, #f5b942); box-shadow: 0 0 10px rgba(62,224,255,.5); width: 0%; transition: width .4s ease; }
+.cc-meter-fill.warn { background: linear-gradient(90deg, #f5b942, #c23b3b); }
+.cc-meter-fill.hot { background: #c23b3b; box-shadow: 0 0 10px rgba(194,59,59,.5); }
+.cc-city-wrap { position: relative; min-height: 380px; }
+.cc-city { height: 380px; perspective: 900px; overflow: hidden; background:
+  radial-gradient(ellipse at 50% 0%, rgba(62,224,255,.08), transparent 55%),
+  repeating-linear-gradient(0deg, transparent 0 27px, rgba(62,224,255,.06) 28px),
+  repeating-linear-gradient(90deg, transparent 0 27px, rgba(62,224,255,.06) 28px); }
+.cc-stage { width: 100%; height: 100%; position: relative; transform-style: preserve-3d; transform: rotateX(60deg) rotateZ(-24deg) translateY(40px); }
+.cc-floor { position: absolute; left: 8%; top: 10%; width: 84%; height: 80%; background: rgba(10,30,36,.4); border: 1px solid rgba(62,224,255,.2); transform: translateZ(-2px); }
+.cc-tower { position: absolute; width: 26px; transform-style: preserve-3d; cursor: pointer; transform: translateZ(0); }
+.cc-tower:focus, .cc-tower:hover { outline: none; filter: brightness(1.25); }
+.cc-face { position: absolute; left: 0; bottom: 0; width: 26px; height: 100%; transform-origin: 50% 100%; }
+.cc-face.s { background: var(--tone); opacity: .95; box-shadow: 0 0 10px color-mix(in srgb, var(--tone) 50%, transparent); }
+.cc-face.e { width: 16px; left: 26px; background: var(--tone-side); transform: rotateY(-90deg) translateZ(0); transform-origin: 0 100%; }
+.cc-face.top { height: 16px; width: 26px; bottom: auto; top: 0; background: var(--tone-top); transform: rotateX(90deg) translateZ(8px); transform-origin: 50% 0; }
+.cc-label { position: absolute; left: 50%; bottom: -18px; transform: translateX(-50%) rotateZ(24deg) rotateX(-60deg); font-size: 9px; color: #9ec9d2; white-space: nowrap; pointer-events: none; }
+.cc-detail { position: absolute; right: 12px; top: 12px; width: 260px; z-index: 2; }
+.cc-tone-cyan { --tone: #3ee0ff; --tone-side: #1a8fa3; --tone-top: #a8f4ff; }
+.cc-tone-amber { --tone: #f5b942; --tone-side: #9a6c12; --tone-top: #ffe5a0; }
+.cc-tone-red { --tone: #8a1f28; --tone-side: #4a1016; --tone-top: #c23b3b; }
+.cc-tone-muted { --tone: #3a4a52; --tone-side: #243038; --tone-top: #6d8a92; }
+body.command-center .pill { background: #132026; color: #cfe8ef; }
+body.command-center .pill.ok, body.command-center .pill.ready, body.command-center .pill.active, body.command-center .pill.planned { background: #0c2a32; color: #3ee0ff; }
+body.command-center .pill.testing { background: #2a220c; color: #f5b942; }
+body.command-center .pill.paused, body.command-center .pill.blocked, body.command-center .pill.unknown { background: #2a1612; color: #e07a4a; }
+body.command-center .pill.done { background: #122016; color: #7dcc8a; }
+body.command-center .notice.bad { background: #2a1212; color: #ff8a80; }
+.cc-proj-row td { vertical-align: middle; }
+.cc-proj-row input[type="text"] { width: 100%; min-width: 140px; }

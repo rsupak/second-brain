@@ -592,11 +592,175 @@ async function tasksPage() {
     done.length ? el("div", { class: "card" }, el("h3", {}, "Done"), el("table", {}, ...done.slice(0, 30).map(row))) : null);
 }
 
+
+// ---------- command center ----------
+const CC_STATUSES = ["active", "planned", "blocked", "testing", "paused", "done", "unknown"];
+function ccWhen(ms) { return ms == null ? "—" : fmtTime(ms); }
+function ccEventLine(e) {
+  const start = new Date(e.start);
+  const time = e.allDay ? "all day" : start.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" });
+  return el("div", { class: "cc-cal-item" }, el("strong", {}, e.title), " ", el("span", { class: "muted small" }, time), e.location ? el("div", { class: "muted small" }, e.location) : null);
+}
+function ccCalCard(title, configured, events, stale, emptyMsg, error) {
+  return el("div", { class: "card" }, el("h3", {}, title),
+    !configured ? el("div", { class: "muted" }, "Calendar is not connected.") :
+      error && !events.length ? el("div", { class: "muted" }, "Calendar is unavailable right now.") :
+        events.length ? el("div", {}, ...events.map(ccEventLine)) : el("div", { class: "muted" }, emptyMsg),
+    stale ? el("div", { class: "muted small" }, "Calendar data may be out of date.") : null);
+}
+function ccMeter(id, label, pct, detail) {
+  const hot = pct >= 90, warn = pct >= 70;
+  const fill = el("div", { class: "cc-meter-fill" + (hot ? " hot" : warn ? " warn" : ""), id, style: `width:${Math.max(0, Math.min(100, pct))}%` });
+  return el("div", {}, el("div", { class: "small", style: "display:flex;justify-content:space-between" }, el("span", {}, label), el("span", { class: "muted", id: id + "-lbl" }, detail)),
+    el("div", { class: "cc-meter-track" }, fill));
+}
+function ccApplyHost(h) {
+  if (!h || !h.cpu) return;
+  const fill = document.getElementById("cc-cpu"), lbl = document.getElementById("cc-cpu-lbl");
+  const mfill = document.getElementById("cc-mem"), mlbl = document.getElementById("cc-mem-lbl");
+  if (fill) { fill.style.width = Math.max(0, Math.min(100, h.cpu.loadPct)) + "%"; fill.className = "cc-meter-fill" + (h.cpu.loadPct >= 90 ? " hot" : h.cpu.loadPct >= 70 ? " warn" : ""); }
+  if (lbl) lbl.textContent = `${h.cpu.loadPct}% · load ${h.cpu.load1.toFixed(2)} / ${h.cpu.cores} cores (1 min)`;
+  if (mfill) { mfill.style.width = Math.max(0, Math.min(100, h.memory.usedPct)) + "%"; mfill.className = "cc-meter-fill" + (h.memory.usedPct >= 90 ? " hot" : h.memory.usedPct >= 70 ? " warn" : ""); }
+  if (mlbl) mlbl.textContent = `${h.memory.usedPct}% · ${(h.memory.usedBytes/1073741824).toFixed(1)} / ${(h.memory.totalBytes/1073741824).toFixed(1)} GB`;
+}
+async function commandCenterPage() {
+  const r = await api("/command-center");
+  if (location.hash !== "#/command") return;
+  if (!r.ok) return render(el("h2", {}, "Command Center"), errorBox(`GET /command-center failed (${r.status})`));
+  const d = r.body;
+  const counts = d.counts || {};
+  const taskC = counts.tasks || {};
+  const projC = counts.projects || {};
+  const skillC = counts.skills || {};
+  const counter = (n, l) => el("div", { class: "card cc-counter" }, el("div", { class: "n" }, String(n ?? 0)), el("div", { class: "l" }, l));
+  const selected = { id: null };
+
+  const patchProject = async (id, body) => {
+    const x = await api(`/projects/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    if (!x.ok) return alert(x.body && x.body.error ? x.body.error : `Update failed (${x.status})`);
+    if (location.hash === "#/command") commandCenterPage();
+  };
+
+  const projectRow = (p) => {
+    const status = el("select", { "aria-label": "Status for " + p.name, onchange: () => patchProject(p.id, { status: status.value }) },
+      ...CC_STATUSES.map(s => el("option", { value: s, selected: p.status === s ? "selected" : null }, s)));
+    const next = el("input", { type: "text", maxlength: "500", value: p.nextStep || "", placeholder: "Next step" });
+    return el("tr", { class: "cc-proj-row" },
+      el("td", {}, el("strong", {}, p.name), p.description ? el("div", { class: "muted small" }, p.description) : null,
+        p.repo ? el("div", { class: "small" }, el("a", { href: p.repo, target: "_blank", rel: "noopener noreferrer" }, p.repo.replace(/^https?:\/\//, ""))) : null,
+        p.lastCommitAt ? el("div", { class: "muted small" }, "Last commit ", ccWhen(p.lastCommitAt)) : el("div", { class: "muted small" }, "No local git history")),
+      el("td", {}, status),
+      el("td", {}, next, " ", el("button", { class: "secondary", type: "button", onclick: () => patchProject(p.id, { nextStep: next.value.trim() || null }) }, "Save")),
+      el("td", { class: "small muted" }, p.recency && p.recency.source === "git" ? `git, ${p.recency.days}d` : p.recency && p.recency.source === "edit" ? `edited, ${p.recency.days}d` : "no date"),
+      el("td", {}, el("button", { class: "secondary", type: "button", onclick: () => { if (confirm(`Remove "${p.name}" from the list?`)) patchProject(p.id, { status: "deleted" }); } }, "Remove")));
+  };
+
+  const detailBox = el("div", { class: "card cc-detail", hidden: "hidden" });
+  const showTower = (t) => {
+    selected.id = t.id;
+    detailBox.hidden = false;
+    detailBox.replaceChildren(
+      el("h3", {}, t.name),
+      el("div", {}, el("span", { class: `pill ${t.status}` }, t.status)),
+      t.description ? el("p", { class: "small" }, t.description) : null,
+      el("div", { class: "small" }, "Next: ", t.nextStep || el("span", { class: "muted" }, "not set")),
+      el("div", { class: "muted small" }, `Activity: ${t.activity} (ideas ${t.ideaCount}, git commits in 90 days ${t.commits90d})`),
+      t.lastCommitAt ? el("div", { class: "muted small" }, "Last commit ", ccWhen(t.lastCommitAt)) : el("div", { class: "muted small" }, "No local git history"),
+      t.recency && t.recency.source === "none" ? el("div", { class: "muted small" }, "No activity date yet — color is muted until you edit this project or a local repo is linked.") : null,
+      t.repo ? el("div", { class: "small" }, el("a", { href: t.repo, target: "_blank", rel: "noopener noreferrer" }, t.repo)) : null
+    );
+  };
+
+  const city = el("div", { class: "cc-city" });
+  const stage = el("div", { class: "cc-stage" }, el("div", { class: "cc-floor" }));
+  const towers = d.city || [];
+  if (!towers.length) {
+    city.append(el("div", { class: "muted", style: "padding:24px" }, "No projects to show in the city."));
+  } else {
+    const maxA = Math.max(1, ...towers.map(t => t.activity || 0));
+    const cols = Math.ceil(Math.sqrt(towers.length));
+    towers.forEach((t, i) => {
+      const col = i % cols, row = Math.floor(i / cols);
+      const h = 28 + Math.round(((t.activity || 0) / maxA) * 140);
+      const tone = (t.recency && t.recency.tone) || "muted";
+      const tw = el("div", { class: "cc-tower cc-tone-" + tone, tabindex: "0", role: "button", title: t.name, style: `left:${18 + col * 18}%; top:${18 + row * 28}%; height:${h}px`,
+        onclick: () => showTower(t), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showTower(t); } } },
+        el("div", { class: "cc-face s" }), el("div", { class: "cc-face e" }), el("div", { class: "cc-face top" }),
+        el("div", { class: "cc-label" }, t.name));
+      stage.append(tw);
+    });
+    city.append(stage, detailBox);
+  }
+
+  const feedKind = { task_created: "Task added", task_completed: "Task done", memory: "Memory", conversation: "Conversation" };
+  const feed = (d.feed || []).length
+    ? el("div", { class: "cc-feed" }, ...d.feed.map(f => el("div", { class: "cc-feed-item" },
+        el("span", { class: "muted small" }, ccWhen(f.at), " · ", feedKind[f.kind] || f.kind),
+        el("div", {}, f.href ? el("a", { href: f.href }, f.title) : f.title),
+        f.detail ? el("div", { class: "muted small" }, f.detail) : null)))
+    : el("div", { class: "muted" }, "No recent activity yet.");
+
+  const skills = (d.skills || []).length
+    ? el("div", { class: "cc-skills" }, ...d.skills.map(s => el("div", { class: "cc-skill" },
+        el("div", {}, el("a", { href: `#/skill/${encodeURIComponent(s.id)}` }, s.title), s.summary ? el("div", { class: "muted small" }, s.summary) : null),
+        el("span", { class: `pill ${s.status}` }, `${s.status} · v${s.version}`))))
+    : el("div", { class: "muted" }, "No skills yet.");
+
+  const projects = d.projects || [];
+  const addName = el("input", { type: "text", maxlength: "200", placeholder: "New project name" });
+  const addForm = el("form", { onsubmit: async (e) => {
+    e.preventDefault(); if (!addName.value.trim()) return;
+    const x = await api("/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: addName.value.trim(), status: "unknown" }) });
+    if (!x.ok) return alert(x.body && x.body.error ? x.body.error : `Add failed (${x.status})`);
+    commandCenterPage();
+  } }, addName, " ", el("button", { type: "submit" }, "Add project"));
+
+  const host = d.host || { cpu: { loadPct: 0, load1: 0, cores: 0 }, memory: { usedPct: 0, usedBytes: 0, totalBytes: 0 } };
+
+  render(
+    el("h2", {}, "Command Center ", el("span", { class: "muted small" }, ccWhen(d.generatedAt))),
+    el("div", { class: "cc-counters" },
+      counter(taskC.open ?? 0, "Open tasks"),
+      counter(taskC.dueToday ?? 0, "Due today"),
+      counter(taskC.overdue ?? 0, "Overdue"),
+      counter(projC.open ?? 0, "Projects"),
+      counter(counts.ideas ?? 0, "Ideas"),
+      counter(skillC.ready ?? 0, "Skills ready"),
+      counter(counts.memories ?? 0, "Memories"),
+      counter(counts.conversations ?? 0, "Conversations")),
+    el("div", { class: "cc-row" },
+      ccCalCard("Today", d.calendar && d.calendar.configured, (d.calendar && d.calendar.today) || [], d.calendar && d.calendar.stale, "Nothing on the calendar today.", d.calendar && d.calendar.error),
+      ccCalCard("Tomorrow", d.calendar && d.calendar.configured, (d.calendar && d.calendar.tomorrow) || [], d.calendar && d.calendar.stale, "Nothing on the calendar tomorrow.", d.calendar && d.calendar.error)),
+    el("div", { class: "card" }, el("h3", {}, "Projects"),
+      projects.length ? el("table", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Status"), el("th", {}, "Next step"), el("th", {}, "Recency"), el("th", {}, "")), ...projects.map(projectRow)) : el("div", { class: "muted" }, "No projects yet."),
+      el("div", { style: "margin-top:10px" }, addForm)),
+    el("div", { class: "card cc-city-wrap" }, el("h3", {}, "City"), el("div", { class: "muted small" }, "Each tower is a project. Height is real activity (linked ideas + git commits in the last 90 days). Color is recency: cyan under 7 days, amber 7–30, dark red over 30, muted if there is no activity date."), city),
+    el("div", { class: "cc-row" },
+      el("div", { class: "card" }, el("h3", {}, "Activity"), feed),
+      el("div", {},
+        el("div", { class: "card" }, el("h3", {}, "Neural Core"), skills),
+        el("div", { class: "card" }, el("h3", {}, "Host"),
+          el("div", { class: "cc-meters" },
+            ccMeter("cc-cpu", "CPU load", host.cpu.loadPct, `${host.cpu.loadPct}% · load ${Number(host.cpu.load1).toFixed(2)} / ${host.cpu.cores} cores (1 min)`),
+            ccMeter("cc-mem", "Memory", host.memory.usedPct, `${host.memory.usedPct}% · ${(host.memory.usedBytes/1073741824).toFixed(1)} / ${(host.memory.totalBytes/1073741824).toFixed(1)} GB`)),
+          el("div", { class: "muted small" }, "Local os load average and memory, polled every 4 seconds. Not a precise per-core busy percent."))))
+  );
+
+  const poll = async () => {
+    if (location.hash !== "#/command") return;
+    const h = await api("/command-center/host");
+    if (h.ok) ccApplyHost(h.body);
+    refreshTimer = setTimeout(poll, 4000);
+  };
+  refreshTimer = setTimeout(poll, 4000);
+}
+
 // ---------- router ----------
 async function route() {
   clearTimeout(refreshTimer);
   if (location.hash !== "#/ideas") lastAddNotice = null;
   const h = location.hash || "#/";
+  document.body.classList.toggle("command-center", h === "#/command");
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("active",
     a.getAttribute("href") === h || (h.startsWith("#/idea/") && a.getAttribute("href") === "#/ideas") || (h.startsWith("#/skill/") && a.getAttribute("href") === "#/skills") || (h.startsWith("#/chat/") && a.getAttribute("href") === "#/chat")));
   try {
