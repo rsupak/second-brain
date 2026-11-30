@@ -32,9 +32,9 @@ for t in $TESTS; do
   secs=$(( $(date +%s) - start ))
   summary=$(grep -E '[0-9]+ passed' "$OUT/logs/${t%.ts}.log" | tail -1)
   fails=$(grep -c '^FAIL' "$OUT/logs/${t%.ts}.log")
-  if (( code == 0 )); then status=PASS; (( okc++ )); else status=FAIL; (( badc++ )); fi
+  if (( code == 0 )); then st=PASS; (( okc++ )); else st=FAIL; (( badc++ )); fi
   (( code == 142 )) && summary="timed out after ${TIMEOUT}s"
-  print "$status  $t  exit=$code  ${secs}s  ${summary:-no summary line}  FAIL-lines=$fails" | tee -a "$RES"
+  print "$st  $t  exit=$code  ${secs}s  ${summary:-no summary line}  FAIL-lines=$fails" | tee -a "$RES"
 done
 print "# totals: $okc passed, $badc failed, $skipc skipped" | tee -a "$RES"
 rm -rf "$OUT/db"
