@@ -3,6 +3,8 @@
 import type { FastifyInstance } from "fastify";
 import type Database from "better-sqlite3";
 import { cpus, loadavg, totalmem, freemem } from "node:os";
+import { execFileSync } from "node:child_process";
+import { parseVmStat } from "./system-status.js";
 import { createTaskStore, ensureTaskTables } from "./tasks.js";
 import { calendarConfigured, createCalendar, redact, type CalEvent } from "./calendar.js";
 import { createProjectStore, seedProjects, viewProject, ideaCountsByProject } from "./projects.js";
@@ -13,12 +15,21 @@ export function hostMetrics(now = Date.now()) {
   const cores = Math.max(1, cpus().length);
   const load = loadavg();
   const total = totalmem();
-  const free = freemem();
-  const used = Math.max(0, total - free);
+  let memory: { totalBytes: number; freeBytes: number; usedBytes: number; usedPct: number; source: "vm_stat" | "os.freemem" } = {
+    totalBytes: total, freeBytes: freemem(), usedBytes: Math.max(0, total - freemem()),
+    usedPct: total ? Math.round(((total - freemem()) / total) * 1000) / 10 : 0, source: "os.freemem",
+  };
+  try {
+    const vm = parseVmStat(execFileSync("vm_stat", { encoding: "utf8", timeout: 2000 }));
+    // Same breakdown Activity Monitor uses for "Memory Used" vs readily available pages.
+    const used = vm.active + vm.wired + vm.compressed;
+    const available = vm.free + vm.speculative + vm.purgeable + vm.inactive;
+    memory = { totalBytes: total, freeBytes: available, usedBytes: used, usedPct: total ? Math.round((used / total) * 1000) / 10 : 0, source: "vm_stat" };
+  } catch { /* keep the os.freemem fallback */ }
   return {
     at: now,
     cpu: { cores, load1: load[0] ?? 0, load5: load[1] ?? 0, load15: load[2] ?? 0, loadPct: Math.min(100, Math.round(((load[0] ?? 0) / cores) * 1000) / 10) },
-    memory: { totalBytes: total, freeBytes: free, usedBytes: used, usedPct: total ? Math.round((used / total) * 1000) / 10 : 0 },
+    memory,
   };
 }
 
