@@ -30,6 +30,8 @@ import { conversationsRoutes } from "./conversations-routes.js";
 import { chatRoutes } from "./chat-routes.js";
 import { systemStatusRoutes } from "./system-status.js";
 import { tasksRoutes } from "./tasks-routes.js";
+import { projectsRoutes } from "./projects-routes.js";
+import { commandCenterRoutes } from "./command-center.js";
 import { addCrossSiteGuard } from "./security.js";
 import { createResearchJobStore } from "./research-jobs.js";
 
@@ -239,6 +241,8 @@ app.register(skillsRoutes, { db: researchDb });
 app.register(conversationsRoutes, { db: researchDb });
 app.register(systemStatusRoutes, { db: researchDb });
 app.register(tasksRoutes, { db: researchDb });
+app.register(projectsRoutes, { db: researchDb });
+app.register(commandCenterRoutes, { db: researchDb });
 app.register(chatRoutes, { db: researchDb, createIdea: async (title, content) => { const r = createUserIdea(title, content, app.log); return { id: r.idea.id, title: r.idea.title }; } });
 
 async function start() {
