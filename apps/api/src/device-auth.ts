@@ -80,6 +80,9 @@ export function checkDeviceAuth(
 export function addDeviceAuthGuard(app: FastifyInstance, opts: { db: Database.Database }) {
   const store = createDeviceTokenStore(opts.db);
   app.addHook("onRequest", async (request: FastifyRequest, reply: FastifyReply) => {
+    const path = (request.url || "").split("?")[0];
+    // Phone completes pairing over the tailnet before it has a bearer token.
+    if (request.method === "POST" && path === "/pair/complete") return;
     const d = checkDeviceAuth(request.ip, request.headers.authorization, store);
     if (!d.ok) {
       request.log.warn({ method: request.method, url: request.url, ip: request.ip }, d.error);
