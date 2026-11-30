@@ -594,6 +594,51 @@ async function tasksPage() {
 
 
 // ---------- command center ----------
+
+function isLoopbackPage() {
+  const h = location.hostname;
+  return h === "127.0.0.1" || h === "localhost" || h === "[::1]";
+}
+
+function pairPhoneCard() {
+  if (!isLoopbackPage()) return null;
+  const box = el("div", { class: "card cc-pair" });
+  const start = async () => {
+    const r = await api("/pair/start", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    if (!r.ok) {
+      box.replaceChildren(el("h3", {}, "Pair a phone"), errorBox((r.body && r.body.error) ? r.body.error : `Pairing failed (${r.status})`));
+      return;
+    }
+    const b = r.body;
+    const img = el("img", { class: "cc-pair-qr", alt: "Pairing QR code", width: "280", height: "280" });
+    img.setAttribute("src", b.qrDataUrl);
+    const cd = el("div", { class: "muted small" }, "");
+    const tick = () => {
+      if (location.hash !== "#/command" || !cd.isConnected) return;
+      const left = (b.expiresAt || 0) - Date.now();
+      if (left <= 0) { cd.textContent = "This code has expired. Start again to get a new one."; return; }
+      const m = Math.floor(left / 60000);
+      const s = Math.floor((left % 60000) / 1000);
+      cd.textContent = "Expires in " + m + ":" + String(s).padStart(2, "0") + " · single use";
+      setTimeout(tick, 1000);
+    };
+    box.replaceChildren(
+      el("h3", {}, "Pair a phone"),
+      el("p", { class: "muted small" }, "Scan this with Bailey on the S25. Valid for 5 minutes, one use."),
+      img,
+      cd,
+      el("button", { class: "secondary", type: "button", onclick: start }, "New code")
+    );
+    tick();
+  };
+  box.append(
+    el("h3", {}, "Pair a phone"),
+    el("p", { class: "muted small" }, "Generate a one-time QR code for the S25. Only available on this Mac (127.0.0.1)."),
+    el("button", { type: "button", onclick: start }, "Pair a phone")
+  );
+  return box;
+}
+
 function ccCountdown(ms) {
   if (ms == null || !Number.isFinite(ms)) return "reset time unknown";
   if (ms <= 0) return "reset is due";
@@ -739,6 +784,7 @@ async function commandCenterPage() {
 
   render(
     el("h2", {}, "Command Center ", el("span", { class: "muted small" }, ccWhen(d.generatedAt))),
+    pairPhoneCard(),
     el("div", { class: "cc-counters" },
       counter(taskC.open ?? 0, "Open tasks"),
       counter(taskC.dueToday ?? 0, "Due today"),
@@ -796,6 +842,7 @@ async function route() {
     else if (h === "#/ideas") await ideas();
     else if (h === "#/jobs") await jobs();
     else if (h === "#/status") await systemStatus();
+    else if (h === "#/command") await commandCenterPage();
     else if (h === "#/tasks") await tasksPage();
     else await overview();
   } catch (e) { render(errorBox(`Error: ${e && e.message ? e.message : e}`)); }

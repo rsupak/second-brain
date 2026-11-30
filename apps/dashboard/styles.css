@@ -130,3 +130,6 @@ body.command-center .notice.bad { background: #2a1212; color: #ff8a80; }
 .cc-gauge > span { width: 64px; height: 64px; border-radius: 50%; background: #0b1118;
   display: grid; place-items: center; font-size: 16px; font-variant-numeric: tabular-nums; color: var(--g); }
 .cc-gauge.cyan { --g: #3ee0ff; } .cc-gauge.amber { --g: #f5b942; } .cc-gauge.red { --g: #c23b3b; }
+
+.cc-pair { max-width: 360px; }
+.cc-pair-qr { display: block; width: 280px; height: 280px; background: #fff; padding: 8px; border-radius: 4px; image-rendering: pixelated; }
