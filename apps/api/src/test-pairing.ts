@@ -43,6 +43,9 @@ const rows = db.prepare(`SELECT * FROM pairing_codes`).all() as Record<string, u
 const blob = JSON.stringify(rows);
 check("pairing code is stored only as a hash, not plaintext", blob.includes(P.hashPairingCode(started.code)) && !blob.includes(started.code));
 check("publicBaseUrl uses the tailnet bind address", P.publicBaseUrl("127.0.0.1,100.68.244.26", "3333") === "http://100.68.244.26:3333");
+check("random pairing codes are 8 unambiguous chars", P.randomPairingCode().length === 8 && /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/.test(P.randomPairingCode()));
+check("normalizePairingCode uppercases and strips spaces", P.normalizePairingCode(" ab-cd_ef ") === "ABCDEF" && P.hashPairingCode("ab cd") === P.hashPairingCode("ABCD"));
+
 
 t = 1_000_000 + P.PAIR_TTL_MS + 1;
 const expired = store.complete(started.code, "s25-expired", tokens);
@@ -66,7 +69,7 @@ const startLoop = await app.inject({ method: "POST", url: "/pair/start", remoteA
 check("POST /pair/start from loopback is 200", startLoop.statusCode === 200, startLoop.statusCode);
 const startBody = startLoop.json() as { url?: string; code?: string; expiresAt?: number; qrDataUrl?: string };
 check("start returns url, code, expiry, and a local QR data URL",
-  startBody.url === "http://100.68.244.26:3333" && typeof startBody.code === "string" && (startBody.code?.length ?? 0) > 8
+  startBody.url === "http://100.68.244.26:3333" && typeof startBody.code === "string" && startBody.code.length === 8
   && typeof startBody.expiresAt === "number" && typeof startBody.qrDataUrl === "string" && startBody.qrDataUrl.startsWith("data:image/png;base64,"));
 const pairCode = startBody.code || "";
 

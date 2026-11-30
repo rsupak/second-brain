@@ -5,11 +5,25 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { isLoopbackAddress, parseBindHosts } from "./device-auth.js";
 
 export const PAIR_TTL_MS = 5 * 60 * 1000;
+/** 8 unambiguous chars (no 0/O/1/I). 32^8 is enough for a 5-minute, single-use, rate-limited code. */
+export const PAIR_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+export const PAIR_CODE_LENGTH = 8;
 export const PAIR_MAX_FAILURES = 5;
 export const PAIR_LOCKOUT_MS = 15 * 60 * 1000;
 
+export function normalizePairingCode(code: string): string {
+  return code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+export function randomPairingCode(): string {
+  const bytes = randomBytes(PAIR_CODE_LENGTH);
+  let out = "";
+  for (let i = 0; i < PAIR_CODE_LENGTH; i++) out += PAIR_CODE_ALPHABET[bytes[i]! % PAIR_CODE_ALPHABET.length]!;
+  return out;
+}
+
 export function hashPairingCode(code: string): string {
-  return createHash("sha256").update(code, "utf8").digest("hex");
+  return createHash("sha256").update(normalizePairingCode(code), "utf8").digest("hex");
 }
 
 /** Additive: create the table iff missing. Never drops or rewrites existing tables. */
@@ -37,7 +51,7 @@ export function createPairingStore(db: Database.Database, now = () => Date.now()
   ensurePairingTables(db);
   return {
     start(): { code: string; expiresAt: number } {
-      const code = randomBytes(16).toString("base64url");
+      const code = randomPairingCode();
       const code_hash = hashPairingCode(code);
       const created = now();
       const expiresAt = created + PAIR_TTL_MS;
@@ -47,7 +61,7 @@ export function createPairingStore(db: Database.Database, now = () => Date.now()
     complete(code: string, name: string, tokens: TokenIssuer):
       | { ok: true; token: string; id: string; name: string }
       | { ok: false } {
-      const hash = hashPairingCode(code.trim());
+      const hash = hashPairingCode(code);
       const t = now();
       const run = db.transaction(() => {
         const row = db.prepare(`SELECT id, expires_at, used_at FROM pairing_codes WHERE code_hash = ?`).get(hash) as

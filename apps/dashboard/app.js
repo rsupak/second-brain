@@ -610,7 +610,7 @@ function pairPhoneCard() {
       return;
     }
     const b = r.body;
-    const img = el("img", { class: "cc-pair-qr", alt: "Pairing QR code", width: "280", height: "280" });
+    const img = el("img", { class: "cc-pair-qr", alt: "Pairing QR code", width: "512", height: "512" });
     img.setAttribute("src", b.qrDataUrl);
     const cd = el("div", { class: "muted small" }, "");
     const tick = () => {
@@ -624,8 +624,9 @@ function pairPhoneCard() {
     };
     box.replaceChildren(
       el("h3", {}, "Pair a phone"),
-      el("p", { class: "muted small" }, "Scan this with Bailey on the S25. Valid for 5 minutes, one use."),
+      el("p", { class: "muted small" }, "Scan this with Bailey on the S25, or type the code in Settings → Enter code manually. Valid for 5 minutes, one use."),
       img,
+      el("div", { class: "cc-pair-code", "aria-label": "Pairing code" }, b.code),
       cd,
       el("button", { class: "secondary", type: "button", onclick: start }, "New code")
     );

@@ -23,7 +23,7 @@ export async function pairingRoutes(app: FastifyInstance, opts: { db: Database.D
     const { code, expiresAt } = store.start();
     const url = publicBaseUrl();
     const payload = JSON.stringify({ url, code });
-    const qrDataUrl = await QRCode.toDataURL(payload, { margin: 1, width: 280, errorCorrectionLevel: "M" });
+    const qrDataUrl = await QRCode.toDataURL(payload, { margin: 4, width: 512, errorCorrectionLevel: "M", color: { dark: "#000000", light: "#ffffff" } });
     return { url, code, expiresAt, expiresInMs: Math.max(0, expiresAt - now()), qrDataUrl };
   });
 
