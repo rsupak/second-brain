@@ -52,6 +52,15 @@ check("gitActivity is null for a missing path", P.gitActivity(join(gitDir, "nope
 rmSync(gitDir, { recursive: true, force: true });
 
 const { createTaskStore } = await import("./tasks.js");
+
+const U = await import("./usage.js");
+U.ensureUsageTables(db); U.ensureUsageTables(db);
+check("usage_snapshots created iff missing (additive)", /usage_snapshots/.test(String(db.prepare(`SELECT name FROM sqlite_master WHERE name='usage_snapshots'`).pluck().get())));
+const u1 = U.seedUsageSnapshot(db); const u2 = U.seedUsageSnapshot(db);
+const latest = U.createUsageStore(db).latest();
+check("usage seed is the 97.7% snapshot, once", (u1.inserted === true || u1.inserted === false) && u2.inserted === false && latest?.percent_used === 97.7 && latest.resets_at === "2026-11-30T14:05:00-06:00" && latest.extra_credits_usd === 0 && latest.source === "Grok Bot usage report" && latest.as_of === Date.parse("2026-11-29T19:26:00-06:00"), latest && { pct: latest.percent_used, as_of: latest.as_of, inserted: [u1.inserted, u2.inserted] });
+const uv = U.viewUsage(latest, Date.parse("2026-11-29T19:26:00-06:00"));
+check("usage tone is red above 95%", !!uv && uv.tone === "red" && uv.extraCreditsUsd === 0, uv && uv.tone);
 const C = await import("./command-center.js");
 const t1 = C.seedCommandCenterTask(db); const t2 = C.seedCommandCenterTask(db);
 check("task seed uses the store and is idempotent", t2.inserted === false && createTaskStore(db).list("all").filter(t => t.title === C.COMMAND_CENTER_APP_TASK.title).length === 1, { first: t1.inserted, second: t2.inserted });
@@ -86,8 +95,16 @@ const { app } = await import("./server.js"); await app.ready();
 let res = await app.inject({ method: "GET", url: "/command-center" });
 const body = res.body; const cc = res.json();
 check("GET /command-center 200 + no-store", res.statusCode === 200 && res.headers["cache-control"] === "no-store", `${res.statusCode} ${String(res.body).slice(0, 200)}`);
-check("GET /command-center has counts, feed, skills, host, city, calendar", res.statusCode === 200 && ["counts", "feed", "skills", "host", "city", "calendar", "projects", "today"].every(k => k in cc));
+check("GET /command-center has counts, feed, skills, host, city, calendar, usage", res.statusCode === 200 && ["counts", "feed", "skills", "host", "city", "calendar", "projects", "today", "usage"].every(k => k in cc));
 check("unconfigured calendar is honest (no fake events)", res.statusCode === 200 && cc.calendar?.configured === false && cc.calendar.today.length === 0 && cc.calendar.tomorrow.length === 0, res.statusCode === 200 ? cc.calendar : String(res.body).slice(0, 200));
+check("GET /command-center includes the seeded credits snapshot", res.statusCode === 200 && cc.usage && cc.usage.percentUsed === 97.7 && cc.usage.tone === "red" && cc.usage.extraCreditsUsd === 0 && cc.usage.resetsAt === "2026-11-30T14:05:00-06:00" && /shared with Richard's other apps/.test(cc.usage.note || ""), cc.usage);
+res = await app.inject({ method: "POST", url: "/usage-snapshot", payload: { percent_used: 81.5, resets_at: "2026-11-30T14:05:00-06:00", extra_credits_usd: 5, source: "test" } });
+check("POST /usage-snapshot 201 becomes the latest", res.statusCode === 201 && res.json().snapshot.percentUsed === 81.5 && res.json().snapshot.tone === "amber" && (await app.inject({ method: "GET", url: "/command-center" })).json().usage.percentUsed === 81.5);
+res = await app.inject({ method: "POST", url: "/usage-snapshot", payload: { percent_used: -1, resets_at: "nope", extra_credits_usd: 0, source: "x" } });
+check("POST /usage-snapshot invalid 400", res.statusCode === 400);
+res = await app.inject({ method: "POST", url: "/usage-snapshot", payload: { percent_used: 10, resets_at: "2026-12-07T14:05:00-06:00", extra_credits_usd: 0, source: "x" }, headers: { origin: "https://evil.example" } });
+check("cross-site POST /usage-snapshot blocked", res.statusCode === 403);
+
 
 const url = process.env.GOOGLE_FAMILY_ICS_URL; // may be unset (we deleted it)
 check("no calendar URL or VOICE_TOKEN in the body", !/calendar\.google\.com|private-[a-z0-9]+|https?:\/\//i.test(JSON.stringify(cc.calendar)) && !/VOICE_TOKEN/.test(body) && !(process.env.VOICE_TOKEN && body.includes(process.env.VOICE_TOKEN)));
@@ -124,6 +141,7 @@ const html = await app.inject({ method: "GET", url: "/" });
 const js = await app.inject({ method: "GET", url: "/dashboard/app.js" });
 const css = await app.inject({ method: "GET", url: "/dashboard/styles.css" });
 check("dashboard: Command nav, #/command route, GET /command-center, no innerHTML", html.body.includes('href="#/command"') && js.body.includes("async function commandCenterPage()") && js.body.includes('"/command-center"') && !js.body.includes("innerHTML"));
+check("dashboard: Credits tile + gauge", js.body.includes("function ccCreditsTile") && css.body.includes("cc-gauge"));
 check("dashboard CSS scopes the dark theme to body.command-center", css.body.includes("body.command-center") && css.body.includes("cc-tower"));
 
 check("ideas and memories counts unchanged (task/project rows are additive only)", db.prepare(`SELECT count(*) FROM ideas`).pluck().get() === ideasBefore && db.prepare(`SELECT count(*) FROM memories`).pluck().get() === memoriesBefore);

@@ -9,6 +9,8 @@ import { createTaskStore, ensureTaskTables } from "./tasks.js";
 import { calendarConfigured, createCalendar, redact, type CalEvent } from "./calendar.js";
 import { createProjectStore, seedProjects, viewProject, ideaCountsByProject } from "./projects.js";
 import { projectView } from "./projects-routes.js";
+import { createUsageStore, seedUsageSnapshot, viewUsage } from "./usage.js";
+import { z } from "zod";
 import { localYMD, addDays } from "./tasks.js";
 
 export function hostMetrics(now = Date.now()) {
@@ -102,6 +104,7 @@ export async function buildCommandCenter(db: Database.Database, opts: { calendar
   const tomorrow = addDays(today, 1);
   seedProjects(db);
   seedCommandCenterTask(db, () => now);
+  seedUsageSnapshot(db, () => now);
   const tasks = createTaskStore(db);
   const projects = createProjectStore(db);
   const ic = ideaCountsByProject(db);
@@ -152,12 +155,29 @@ export async function buildCommandCenter(db: Database.Database, opts: { calendar
     host: hostMetrics(now),
     city,
     projects: projectRows.map(p => projectView({ ...p }, p.ideaCount, now)),
+    usage: viewUsage(createUsageStore(db).latest(), now),
   };
 }
 
 export async function commandCenterRoutes(app: FastifyInstance, opts: { db: Database.Database; calendar?: ReturnType<typeof createCalendar> | null }) {
   seedProjects(opts.db);
   seedCommandCenterTask(opts.db);
+  seedUsageSnapshot(opts.db);
+  const usage = createUsageStore(opts.db);
+  const Snapshot = z.object({
+    percent_used: z.number().min(0).max(200),
+    resets_at: z.string().trim().min(10).max(40).refine(s => Number.isFinite(Date.parse(s)), "resets_at must be ISO-8601"),
+    extra_credits_usd: z.number().min(0).max(1_000_000),
+    source: z.string().trim().min(1).max(200),
+    note: z.string().trim().max(500).nullable().optional(),
+    as_of: z.number().int().positive().optional(),
+  });
+  app.post("/usage-snapshot", async (req, reply) => {
+    const b = Snapshot.safeParse(req.body ?? {});
+    if (!b.success) return reply.code(400).send({ error: "Invalid usage snapshot" });
+    const row = usage.add(b.data);
+    return reply.code(201).send({ snapshot: viewUsage(row) });
+  });
   app.get("/command-center", async (_req, reply) => {
     reply.header("cache-control", "no-store");
     return buildCommandCenter(opts.db, { calendar: opts.calendar });

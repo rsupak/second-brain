@@ -594,6 +594,26 @@ async function tasksPage() {
 
 
 // ---------- command center ----------
+function ccCountdown(ms) {
+  if (ms == null || !Number.isFinite(ms)) return "reset time unknown";
+  if (ms <= 0) return "reset is due";
+  const s = Math.floor(ms / 1000), d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return d > 0 ? `resets in ${d}d ${h}h` : h > 0 ? `resets in ${h}h ${m}m` : `resets in ${m}m`;
+}
+function ccCreditsTile(u) {
+  if (!u) return el("div", { class: "card cc-credits" }, el("h3", {}, "Credits"), el("div", { class: "muted" }, "No usage snapshot yet. Record one when you get a usage report."));
+  const tone = u.tone || (u.percentUsed > 95 ? "red" : u.percentUsed > 80 ? "amber" : "cyan");
+  const left = u.resetsInMs;
+  return el("div", { class: "card cc-credits" }, el("h3", {}, "Credits"),
+    el("div", { class: "cc-gauge " + tone, style: `--p:${Math.max(0, Math.min(100, u.percentUsed))}` }, el("span", {}, `${u.percentUsed}%`)),
+    el("div", { style: "text-align:center" }, el("div", {}, "of weekly limit used"),
+      el("div", { class: "small", id: "cc-credits-cd" }, ccCountdown(left)),
+      el("div", { class: "small" }, `Extra credits: $${Number(u.extraCreditsUsd).toFixed(2)}`),
+      el("div", { class: "muted small" }, "as of ", ccWhen(u.asOf)),
+      el("div", { class: "muted small" }, u.note || "This weekly limit is shared with Richard's other apps.")));
+}
+
+
 const CC_STATUSES = ["active", "planned", "blocked", "testing", "paused", "done", "unknown"];
 function ccWhen(ms) { return ms == null ? "—" : fmtTime(ms); }
 function ccEventLine(e) {
@@ -728,6 +748,7 @@ async function commandCenterPage() {
       counter(skillC.ready ?? 0, "Skills ready"),
       counter(counts.memories ?? 0, "Memories"),
       counter(counts.conversations ?? 0, "Conversations")),
+    ccCreditsTile(d.usage),
     el("div", { class: "cc-row" },
       ccCalCard("Today", d.calendar && d.calendar.configured, (d.calendar && d.calendar.today) || [], d.calendar && d.calendar.stale, "Nothing on the calendar today.", d.calendar && d.calendar.error),
       ccCalCard("Tomorrow", d.calendar && d.calendar.configured, (d.calendar && d.calendar.tomorrow) || [], d.calendar && d.calendar.stale, "Nothing on the calendar tomorrow.", d.calendar && d.calendar.error)),
@@ -746,10 +767,13 @@ async function commandCenterPage() {
           el("div", { class: "muted small" }, "Local os load average and memory, polled every 4 seconds. Not a precise per-core busy percent."))))
   );
 
+  const usage = d.usage;
   const poll = async () => {
     if (location.hash !== "#/command") return;
     const h = await api("/command-center/host");
     if (h.ok) ccApplyHost(h.body);
+    const cd = document.getElementById("cc-credits-cd");
+    if (cd && usage && usage.resetsAtMs) cd.textContent = ccCountdown(usage.resetsAtMs - Date.now());
     refreshTimer = setTimeout(poll, 4000);
   };
   refreshTimer = setTimeout(poll, 4000);

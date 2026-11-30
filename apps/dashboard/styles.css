@@ -121,3 +121,12 @@ body.command-center .pill.done { background: #122016; color: #7dcc8a; }
 body.command-center .notice.bad { background: #2a1212; color: #ff8a80; }
 .cc-proj-row td { vertical-align: middle; }
 .cc-proj-row input[type="text"] { width: 100%; min-width: 140px; }
+
+.cc-credits { min-width: 220px; }
+.cc-gauge { width: 88px; height: 88px; border-radius: 50%;
+  background: conic-gradient(var(--g) calc(var(--p) * 1%), #16343c 0);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--g) 35%, transparent);
+  display: grid; place-items: center; margin: 0 auto 8px; }
+.cc-gauge > span { width: 64px; height: 64px; border-radius: 50%; background: #0b1118;
+  display: grid; place-items: center; font-size: 16px; font-variant-numeric: tabular-nums; color: var(--g); }
+.cc-gauge.cyan { --g: #3ee0ff; } .cc-gauge.amber { --g: #f5b942; } .cc-gauge.red { --g: #c23b3b; }
