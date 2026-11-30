@@ -952,7 +952,8 @@ async function baileyDashboardPage() {
     u ? el("div", {},
         el("div", { class: "bl-kv" }, el("span", {}, "Weekly assistant usage"), el("span", { class: "v" }, `${u.percentUsed}%`)),
         el("div", { class: "bl-meter" }, el("div", { class: u.tone === "red" ? "red" : u.tone === "amber" ? "amber" : "", style: `width:${Math.max(0, Math.min(100, u.percentUsed))}%` })),
-        el("div", { class: "bl-sub" }, `Snapshot as of ${blWhen(u.asOf)} · ${u.source}`))
+        el("div", { class: "bl-sub" }, `Snapshot as of ${blWhen(u.asOf)} · ${u.source}`),
+        u.resetsAtMs && u.resetsAtMs < Date.now() ? el("div", { class: "bl-sub", style: "color:var(--bl-warn)" }, `The weekly reset (${blWhen(u.resetsAtMs)}) has passed, so this snapshot is out of date. Record a new one with POST /usage-snapshot.`) : null)
       : el("div", { class: "bl-empty" }, "No usage snapshot recorded yet."),
     el("div", { class: "bl-kv" }, el("span", {}, "ElevenLabs characters"), el("span", { class: "v" }, "not tracked yet")),
     host ? el("div", { class: "bl-kv" }, el("span", {}, "Mac mini load / memory"), el("span", { class: "v" }, `${host.cpu.loadPct}% · ${host.memory.usedPct}%`)) : null,
