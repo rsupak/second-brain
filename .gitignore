@@ -12,3 +12,6 @@ data/calendar-cache.ics*
 
 # device bearer tokens (never commit)
 data/*.token
+
+# generated TTS audio (never commit)
+data/tts-cache/

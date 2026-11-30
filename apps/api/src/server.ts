@@ -36,6 +36,7 @@ import { addCrossSiteGuard, allowedOrigins } from "./security.js";
 import { addDeviceAuthGuard, parseBindHosts } from "./device-auth.js";
 import { pairingRoutes } from "./pairing-routes.js";
 import { approvalsRoutes } from "./approvals.js";
+import { ttsRoutes } from "./tts-routes.js";
 import { createServer } from "node:http";
 import { createResearchJobStore } from "./research-jobs.js";
 
@@ -249,6 +250,7 @@ app.register(projectsRoutes, { db: researchDb });
 app.register(commandCenterRoutes, { db: researchDb });
 app.register(pairingRoutes, { db: researchDb });
 app.register(approvalsRoutes, { db: researchDb });
+app.register(ttsRoutes);
 app.register(chatRoutes, { db: researchDb, createIdea: async (title, content) => { const r = createUserIdea(title, content, app.log); return { id: r.idea.id, title: r.idea.title }; } });
 
 addDeviceAuthGuard(app, { db: researchDb });
