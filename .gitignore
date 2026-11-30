@@ -9,3 +9,6 @@ data/*.sqlite-*
 logs/
 
 data/calendar-cache.ics*
+
+# device bearer tokens (never commit)
+data/*.token
