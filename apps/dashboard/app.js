@@ -69,7 +69,7 @@ async function overview() {
     el("h3", {}, "jobs"), counts(s.jobs, "type"),
     el("h3", {}, "evaluation_jobs"), counts(s.evaluationJobs)
   );
-  refreshTimer = setTimeout(() => { if (location.hash === "" || location.hash === "#/") overview(); }, 10000);
+  refreshTimer = setTimeout(() => { if (location.hash === "#/") overview(); }, 10000);
 }
 
 // Manual "Add idea" form. Same-origin POST /ideas with a JSON body (passes the cross-site guard).
@@ -1035,7 +1035,9 @@ async function operationsPage() {
 async function route() {
   clearTimeout(refreshTimer);
   if (location.hash !== "#/ideas") lastAddNotice = null;
-  const h = location.hash || "#/";
+  // Landing page: a bare URL opens the Bailey dashboard; Overview stays at #/.
+  if (!location.hash) history.replaceState(null, "", "#/dashboard");
+  const h = location.hash || "#/dashboard";
   document.body.classList.toggle("command-center", h === "#/command");
   document.body.classList.toggle("bailey", h === "#/dashboard" || h === "#/operations");
   if (h !== "#/dashboard") blRemoveStrip();
