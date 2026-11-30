@@ -32,13 +32,15 @@ import { systemStatusRoutes } from "./system-status.js";
 import { tasksRoutes } from "./tasks-routes.js";
 import { projectsRoutes } from "./projects-routes.js";
 import { commandCenterRoutes } from "./command-center.js";
-import { addCrossSiteGuard } from "./security.js";
+import { addCrossSiteGuard, allowedOrigins } from "./security.js";
+import { addDeviceAuthGuard, parseBindHosts } from "./device-auth.js";
+import { createServer } from "node:http";
 import { createResearchJobStore } from "./research-jobs.js";
 
 const app = Fastify({ logger: process.env.SECOND_BRAIN_NO_LISTEN !== "1" });
 
 // Refuse cross-site state-changing requests (see security.ts). Applies to every route.
-addCrossSiteGuard(app);
+addCrossSiteGuard(app, allowedOrigins());
 
 app.get("/health", async () => ({
   status: "ok",
@@ -245,12 +247,22 @@ app.register(projectsRoutes, { db: researchDb });
 app.register(commandCenterRoutes, { db: researchDb });
 app.register(chatRoutes, { db: researchDb, createIdea: async (title, content) => { const r = createUserIdea(title, content, app.log); return { id: r.idea.id, title: r.idea.title }; } });
 
+addDeviceAuthGuard(app, { db: researchDb });
+
 async function start() {
+  const port = Number(process.env.PORT ?? 3333);
+  const hosts = parseBindHosts();
   try {
-    await app.listen({
-      port: Number(process.env.PORT ?? 3333),
-      host: "127.0.0.1"
-    });
+    const [first, ...rest] = hosts;
+    await app.listen({ port, host: first });
+    // Additional bind addresses (e.g. a tailnet IP) share the same Fastify app; default remains 127.0.0.1 only.
+    for (const host of rest) {
+      await new Promise<void>((resolve, reject) => {
+        const s = createServer((req, res) => app.server.emit("request", req, res));
+        s.once("error", reject);
+        s.listen(port, host, () => { app.log.info({ host, port }, "extra bind"); resolve(); });
+      });
+    }
   } catch (error) {
     app.log.error(error);
     process.exit(1);

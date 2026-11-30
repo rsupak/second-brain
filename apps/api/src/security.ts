@@ -6,12 +6,21 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 export const DEFAULT_ALLOWED_ORIGINS = ["http://127.0.0.1:3333", "http://localhost:3333"];
+
+/** Extra origins (comma-separated), e.g. http://100.x.x.x:3333 once the API is bound on the tailnet. */
+export function allowedOrigins(extra = process.env.SECOND_BRAIN_ALLOWED_ORIGINS): string[] {
+  const more = (extra ?? "").split(",").map(s => s.trim()).filter(Boolean);
+  const seen = new Set(DEFAULT_ALLOWED_ORIGINS);
+  const out = [...DEFAULT_ALLOWED_ORIGINS];
+  for (const o of more) if (!seen.has(o)) { seen.add(o); out.push(o); }
+  return out;
+}
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 export type GuardDecision = { ok: true } | { ok: false; code: 403 | 415; error: string };
 
 export function checkRequest(
-  method: string, headers: Record<string, string | string[] | undefined>, allowed: string[] = DEFAULT_ALLOWED_ORIGINS
+  method: string, headers: Record<string, string | string[] | undefined>, allowed: string[] = allowedOrigins()
 ): GuardDecision {
   if (SAFE_METHODS.has(method.toUpperCase())) return { ok: true };
   const h = (k: string) => { const v = headers[k]; return Array.isArray(v) ? v[0] : v; };
@@ -27,7 +36,7 @@ export function checkRequest(
 }
 
 /** Adds the guard as an onRequest hook on this instance (call on the root app so it covers every route). */
-export function addCrossSiteGuard(app: FastifyInstance, allowed: string[] = DEFAULT_ALLOWED_ORIGINS) {
+export function addCrossSiteGuard(app: FastifyInstance, allowed: string[] = allowedOrigins()) {
   app.addHook("onRequest", async (request: FastifyRequest, reply: FastifyReply) => {
     const d = checkRequest(request.method, request.headers, allowed);
     if (!d.ok) {
