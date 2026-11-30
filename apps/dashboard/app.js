@@ -855,15 +855,11 @@ function blTopMeta(healthy) {
     el("span", {}, blDay(now)), el("strong", {}, `${blTime(now)} CT`));
 }
 const BL_KIND = { message: "Message", memory: "Remember", local_action: "Local action", ingest: "Ingest", other: "Other" };
-const BL_SVG = "http://www.w3.org/2000/svg";
-function blSvg(tag, attrs) { const n = document.createElementNS(BL_SVG, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v)); return n; }
 function blVoiceRing() {
-  // Static placeholder ring (milestone 2 wires real idle/listening/thinking/speaking states).
-  const svg = blSvg("svg", { viewBox: "0 0 200 200", "aria-hidden": "true" });
-  svg.append(blSvg("circle", { cx: 100, cy: 100, r: 92, fill: "none", stroke: "rgba(126,207,209,.10)", "stroke-width": 1 }),
-    blSvg("circle", { cx: 100, cy: 100, r: 78, fill: "none", stroke: "rgba(126,207,209,.28)", "stroke-width": 1.5, "stroke-dasharray": "2 6" }),
-    blSvg("circle", { cx: 100, cy: 100, r: 62, fill: "rgba(18,22,29,.9)", stroke: "rgba(232,236,241,.13)", "stroke-width": 1 }));
-  return el("div", { class: "bl-ring" }, svg, el("div", { class: "center" }, el("span", {}, "Voice"), el("span", {}, "not connected")));
+  // Static placeholder ring drawn with CSS only (milestone 2 wires real idle/listening/thinking/speaking states).
+  return el("div", { class: "bl-ring", "aria-hidden": "true" },
+    el("div", { class: "bl-ring-c outer" }), el("div", { class: "bl-ring-c dash" }), el("div", { class: "bl-ring-c core" }),
+    el("div", { class: "center" }, el("span", {}, "Voice"), el("span", {}, "not connected")));
 }
 function blVoiceRail() {
   return el("div", { class: "bl-card bl-rail" },
