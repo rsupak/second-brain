@@ -11,7 +11,7 @@ import { createExplorer, type LLM, type ChatTurn } from "./voice/explore.js";
 import { createSkillStore, ActiveDeepDiveError, SkillExistsError, NotFoundError } from "./skill-jobs.js";
 import { createTopicSkillStore } from "./topic-skills.js";
 import { CHAT_MODEL } from "./chat-routes.js";
-import { PERSONA_SYSTEM, personaFastReply, polishSpoken, wantsDetail } from "./persona.js";
+import { PERSONA_SYSTEM, personaFastReply, polishSpoken, wantsDetail, MODEL_MAX_SENTENCES, MODEL_MAX_WORDS } from "./persona.js";
 import { detectBotVoiceIntent, answerBotVoice } from "./bot-voice.js";
 
 /** Bailey's phone persona (defined in persona.ts). */
@@ -163,7 +163,11 @@ export async function voiceTurnRoutes(
       createIdea,
       createSkill: async id => skillResult(() => skills.create(id)),
       createTopicSkill: async (t, s, sid, rel) => skillResult(() => topics.create(t, s, sid, rel ?? null)),
-      generalAnswer: (q, history) => (runtime.generalAnswer ?? defaultGeneralAnswer)(q, history),
+      // Model-written general answers: 1-2 sentences unless he asked for detail.
+      generalAnswer: async (q, history) => {
+        const t = await (runtime.generalAnswer ?? defaultGeneralAnswer)(q, history);
+        return detail ? t : polishSpoken(t, { maxSentences: MODEL_MAX_SENTENCES, maxWords: MODEL_MAX_WORDS });
+      },
       ...("calendar" in runtime ? { calendar: runtime.calendar as never } : {}),
       polish,
     });

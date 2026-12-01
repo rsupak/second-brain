@@ -67,11 +67,11 @@ const store = createConversationStore(db);
 const post = (payload: Record<string, unknown>, headers: Record<string, string> = {}, ip = remote) =>
   app.inject({ method: "POST", url: "/voice/turn", remoteAddress: ip, headers: { "content-type": "application/json", ...headers }, payload });
 
-check("JARVIS prompt asks before acting, uses Richard (never sir), and never claims an action",
-  /Address him as Richard, never as "sir"/.test(JARVIS_SPOKEN_SYSTEM)
+check("JARVIS prompt asks before acting, never says sir, and never claims an action",
+  /never call him sir/.test(JARVIS_SPOKEN_SYSTEM)
   && /Ask before acting/.test(JARVIS_SPOKEN_SYSTEM)
   && /Never claim you have performed an action/.test(JARVIS_SPOKEN_SYSTEM)
-  && /one to three short spoken sentences/.test(JARVIS_SPOKEN_SYSTEM));
+  && /one or two sentences/.test(JARVIS_SPOKEN_SYSTEM));
 
 const noAuth = await post({ text: "Hello Bailey" });
 check("POST /voice/turn from a tailnet IP without a token is 401", noAuth.statusCode === 401, noAuth.statusCode);
@@ -101,14 +101,14 @@ const sess = store.getSession(firstBody.sessionId);
 check("session is channel voice and belongs to this device", !!sess && sess.channel === "voice" && !!sess.device_id && sess.device_id.startsWith("phone:"), sess ? { channel: sess.channel, hasDevice: !!sess.device_id } : "missing");
 const turns1 = store.turns(firstBody.sessionId);
 check("first turn stored user and assistant voice turns", turns1.length === 2 && turns1[0]?.role === "user" && turns1[0]?.channel === "voice" && turns1[1]?.role === "assistant" && turns1[1]?.channel === "voice" && turns1[0]?.text === "Hello Bailey, how are you?" && turns1[1]?.text === firstBody.reply);
-check("phone reply uses Richard, never sir (persona polish)", /\bRichard\b/.test(firstBody.reply) && !/\bsir\b/i.test(firstBody.reply), firstBody.reply);
+check("phone reply never says sir (persona polish)", !/\bsir\b/i.test(firstBody.reply) && firstBody.reply.length > 0, firstBody.reply);
 
 const second = await post({ sessionId: firstBody.sessionId, text: "Thanks, that's all." }, auth);
 const secondBody = second.json();
 check("second turn reuses the same session", second.statusCode === 200 && secondBody.sessionId === firstBody.sessionId, secondBody.sessionId);
 check("second turn appended more voice turns", store.turns(firstBody.sessionId).length === 4, store.turns(firstBody.sessionId).length);
 const weather = await post({ sessionId: firstBody.sessionId, text: "How's the weather?" }, auth);
-check("weather is declined plainly, not guessed", weather.statusCode === 200 && weather.json().reply === "I can't check the weather from here yet, Richard. A weather source isn't connected." && weather.json().sessionId === firstBody.sessionId, weather.json());
+check("weather is declined plainly, not guessed", weather.statusCode === 200 && weather.json().reply === "I can't check the weather yet. There's no weather source hooked up." && weather.json().sessionId === firstBody.sessionId, weather.json());
 check("fast reply is stored in the same session", store.turns(firstBody.sessionId).length === 6 && store.turns(firstBody.sessionId)[5]?.text === weather.json().reply, store.turns(firstBody.sessionId).length);
 
 const unknown = await post({ sessionId: "no-such-session", text: "Hello" }, auth);

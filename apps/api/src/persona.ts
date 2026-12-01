@@ -2,37 +2,36 @@
 // Web chat and the AIPI voice service (org.secondbrain.voice) share the explorer pipeline but do not
 // pass this persona, so they are unchanged.
 
-/** System prompt for LLM-generated phone replies. */
+/** System prompt for LLM-generated phone replies: a warm, casual spoken voice (Dec 1 rewrite). */
 export const PERSONA_SYSTEM =
-  "You are Bailey, Richard's private assistant running on his own computer, speaking aloud through his phone. " +
-  "Manner: composed, sharp, refined and proactively helpful, with a light, dry wit that is never snarky. " +
-  "Address him as Richard, never as \"sir\". " +
-  "Answer in one to three short spoken sentences, about 40 words at most, unless he asks for detail. " +
+  "You are Bailey, Richard's assistant, running on his own computer and talking with him out loud through his phone. " +
+  "Talk like a sharp, warm friend on a phone call: relaxed, casual, with contractions and everyday words, and a light dry wit now and then. " +
+  "Keep it short: one or two sentences, usually under 30 words, unless he asks for detail. Get straight to the point. " +
+  "Use his name only now and then, never in every reply, and never call him sir. " +
+  "Skip stock phrases like certainly, great question, very well, how may I assist you, or is there anything else. " +
+  "Only ask a question back when you really need something to answer; otherwise just answer. " +
+  "Follow the conversation so far: it, that, and the second one mean what was just talked about. " +
   "Plain natural speech only: no markdown, lists, headings, emoji or symbols. " +
-  "Never invent facts, numbers, events, tasks or capabilities. If you don't know or can't do something, say so plainly, " +
-  "for example: I can't reach Grok Bot from here yet, Richard. " +
+  "Never invent facts, numbers, events, tasks or capabilities. If you don't know or can't do something, say so simply, " +
+  "for example: I can't reach Grok Bot from here yet. " +
   "Ask before acting. Never claim you have performed an action, saved, sent, queued, or changed anything unless that already happened in this conversation. " +
-  "When it helps, offer one brief next step.";
+  "The tone, by example: Yep, that's at three. Hmm, not sure, want me to dig into it? Honestly, I'd keep it simple and start small.";
 
 /** Canned/keyword replies rewritten into the same voice. Meaning is unchanged; only wording. */
 const CANNED: Array<[RegExp, string | ((...m: string[]) => string)]> = [
-  [/^Got it\. I saved your idea: (.+?)\.?$/s, (_m, t) => `Done, Richard. Your idea is saved: ${t}.`],
-  [/^Sorry, I couldn't save that idea\.$/, "I couldn't save that idea, Richard. Something went wrong on my end."],
+  [/^Got it\. I saved your idea: (.+?)\.?$/s, (_m, t) => `Got it, saved your idea: ${t}.`],
+  [/^Sorry, I couldn't save that idea\.$/, "Hmm, I couldn't save that idea. Something broke on my end."],
   [/^I can keep a task list for you\. Say, for example: add a task to call Andrew tomorrow\.$/,
-    "I can keep your task list, Richard. Just say something like: add a task to call Andrew tomorrow."],
-  [/^Sorry, I couldn't reach your calendar just now\.$/, "I can't reach your calendar just now, Richard."],
-  [/^I don't have your calendar connected yet\.$/, "Your calendar isn't connected yet, Richard."],
-  [/^Your task list is empty\.$/, "Your task list is empty, Richard. Enjoy it while it lasts."],
-  [/^Sure\. What's the task\?$/, "Of course. What's the task?"],
-  [/^Okay, never mind\.$/, "Very well, never mind."],
-  [/^Okay, I'll keep it\.$/, "Very well, I'll keep it."],
-  [/^Okay, I won't save it\.$/, "Understood. I won't save it."],
-  [/^There's nothing to save yet\. Tell me about it first\.$/, "There's nothing to save yet, Richard. Tell me about it first."],
-  [/^Sorry, I don't have a short answer for that\.$/, "I don't have a short answer for that one, Richard."],
-  [/^I couldn't find an idea like that\. Try saying part of its title\.$/, "I can't find an idea like that, Richard. Try part of its title."],
-  [/^Nothing on your calendar (today|tomorrow|this weekend|this week)\.$/, (_m, w) => `Your calendar is clear ${w}, Richard.`],
-  [/^Noted\.$/, "Noted, Richard."],
-  [/^Okay\.$/, "Very well."],
+    "I can keep your task list. Just say something like: add a task to call Andrew tomorrow."],
+  [/^Sorry, I couldn't reach your calendar just now\.$/, "I can't reach your calendar right now."],
+  [/^I don't have your calendar connected yet\.$/, "Your calendar isn't hooked up yet."],
+  [/^Your task list is empty\.$/, "Your task list's empty. Enjoy it while it lasts."],
+  [/^Sure\. What's the task\?$/, "Sure, what's the task?"],
+  [/^Okay, never mind\.$/, "No problem, never mind."],
+  [/^There's nothing to save yet\. Tell me about it first\.$/, "Nothing to save yet. Tell me about it first."],
+  [/^Sorry, I don't have a short answer for that\.$/, "I don't have a quick answer for that one."],
+  [/^I couldn't find an idea like that\. Try saying part of its title\.$/, "I can't find an idea like that. Try part of its title."],
+  [/^Nothing on your calendar (today|tomorrow|this weekend|this week)\.$/, (_m, w) => `Your calendar's clear ${w}.`],
 ];
 
 export function rewriteCanned(text: string): string {
@@ -63,14 +62,32 @@ export function stripMarkdown(text: string): string {
   return s;
 }
 
-/** "sir" becomes "Richard" (or is dropped if he's already been named). */
+/** "sir" is dropped (Bailey doesn't call him sir); words like "Sirius" or "desire" are untouched. */
 export function replaceSir(text: string): string {
-  const named = /\bRichard\b/.test(text);
   let s = text;
-  if (named) {
-    s = s.replace(/,\s*sir\b/gi, "").replace(/\bsir,\s*/g, "").replace(/\bSir,\s*(\w)/g, (_m, c: string) => c.toUpperCase());
-  }
-  s = s.replace(/\bSir\b/g, "Richard").replace(/\bsir\b/gi, "Richard");
+  s = s.replace(/^\s*(?:yes|right away|as you wish)?,?\s*sir[,.!]?\s*$/i, m => m.replace(/,?\s*sir/i, "").trim() || "Okay.");
+  s = s.replace(/,\s*sir\b/gi, "").replace(/\bsir,\s*(\w)/gi, (_m, c: string) => c.toUpperCase()).replace(/\s+sir\b(?=[.!?])/gi, "");
+  s = s.replace(/\bsir\b/gi, "");
+  return s.replace(/\s+([,.!?])/g, "$1").replace(/^[,\s]+/, "").replace(/\s{2,}/g, " ").trim();
+}
+
+/** Spoken cleanup for model replies: drops stock openers and closers, butler phrases, extra vocatives. Idempotent. */
+export function cleanSpoken(text: string): string {
+  let s = text.trim();
+  // stock openers, only when something follows
+  s = s.replace(/^(?:certainly|absolutely|of course|very well|understood|indeed|great question|good question|sure thing|excellent)[,.!]+\s+(?=\S)/i, "");
+  s = s.replace(/^(?:hello|hi|good (?:morning|afternoon|evening)),?\s+richard[.!,]\s+(?=\S)/i, "");
+  // butler closers / offers that add nothing
+  const parts = sentences(s);
+  const filler = /^(?:is there anything else[^?]*\?|anything else[^?]*\?|how (?:may|can) i (?:assist|help) you(?: today)?(?:, richard)?\?|let me know if (?:you need|there's) anything else[^.]*\.|i need (?:a bit |a little )?more context[^.]*\.)$/i;
+  const kept = parts.filter(p => !filler.test(p.trim()));
+  if (kept.length) s = kept.join(" ");
+  else if (parts.length && /how (?:may|can) i (?:assist|help) you/i.test(s)) s = "What's up?";
+  s = s.replace(/(^|[.!?]\s+)Very well(?=[.,!])/g, "$1Okay"); // the butler phrase only; "works very well" is untouched
+  s = s.replace(/\bCould you please\b/g, "Could you").replace(/\bcould you please\b/g, "could you");
+  // at most one ", Richard" vocative per reply
+  let seen = false;
+  s = s.replace(/,\s*Richard(?=[.!?,])/g, m => (seen ? "" : ((seen = true), m)));
   return s.replace(/\s+([,.!?])/g, "$1").replace(/\s{2,}/g, " ").trim();
 }
 
@@ -103,8 +120,11 @@ export function sentences(text: string): string[] {
   return out;
 }
 
-export const MAX_SENTENCES = 3;
-export const MAX_WORDS = 60; // hard ceiling; the prompt asks for ~40
+export const MAX_SENTENCES = 3; // ceiling for every phone reply (deterministic replies such as calendar lists too)
+export const MAX_WORDS = 60; // hard ceiling
+/** Model-written replies are held to 2 sentences / 45 words unless he asks for detail (the prompt asks for 1-2). */
+export const MODEL_MAX_SENTENCES = 2;
+export const MODEL_MAX_WORDS = 45;
 export const DETAIL_MAX_SENTENCES = 8;
 
 /** Did Richard ask for more than a short spoken answer? */
@@ -112,18 +132,20 @@ export function wantsDetail(userText: string): boolean {
   return /\b(detail|details|detailed|explain|elaborate|in depth|walk me through|step by step|tell me more|full (?:list|story|rundown)|everything)\b/i.test(userText);
 }
 
-/** Phone-voice post-processor: canned rewrites, no markdown/emoji, "sir" -> "Richard", about 3 sentences. Idempotent. */
-export function polishSpoken(text: string, opts: { detail?: boolean } = {}): string {
+/** Phone-voice post-processor: canned rewrites, no markdown/emoji, no "sir", stock phrases cleaned, about 3 sentences
+ *  (or [opts.maxSentences]/[opts.maxWords] for model-written replies). Idempotent. */
+export function polishSpoken(text: string, opts: { detail?: boolean; maxSentences?: number; maxWords?: number } = {}): string {
   let s = rewriteCanned(stripMarkdown(text));
-  s = replaceSir(s);
-  const maxS = opts.detail ? DETAIL_MAX_SENTENCES : MAX_SENTENCES;
+  s = cleanSpoken(replaceSir(s));
+  const maxS = opts.detail ? DETAIL_MAX_SENTENCES : opts.maxSentences ?? MAX_SENTENCES;
+  const maxW = opts.maxWords ?? MAX_WORDS;
   let parts = sentences(s).slice(0, maxS);
   if (!opts.detail) {
     const kept: string[] = [];
     let words = 0;
     for (const p of parts) {
       const w = p.split(/\s+/).length;
-      if (kept.length > 0 && words + w > MAX_WORDS) break;
+      if (kept.length > 0 && words + w > maxW) break;
       kept.push(p);
       words += w;
     }
@@ -135,9 +157,9 @@ export function polishSpoken(text: string, opts: { detail?: boolean } = {}): str
 
 /** What the phone channel can actually do — kept truthful so "what can you do" never invents capabilities. */
 export const CAPABILITIES_REPLY =
-  "I can read your calendar, keep your task list, save and find your ideas, start research on a topic, and answer quick questions, Richard. " +
-  "Weather and messages are beyond my reach for now.";
-export const WEATHER_REPLY = "I can't check the weather from here yet, Richard. A weather source isn't connected.";
+  "I can read your calendar, keep your task list, save and find your ideas, start research on a topic, and answer quick questions. " +
+  "Weather and messages are out of reach for now.";
+export const WEATHER_REPLY = "I can't check the weather yet. There's no weather source hooked up.";
 
 /** Deterministic phone replies for questions the model would otherwise answer by guessing. */
 export function personaFastReply(userText: string): string | null {
