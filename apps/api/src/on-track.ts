@@ -52,6 +52,14 @@ export function onTrackBriefing(db: Database.Database, opts: { now?: number; sta
     WHERE i.depth = 0 AND i.origin IN ('user','grok-bot') AND i.project_id IS NULL AND i.created_at < ?
     ORDER BY score IS NULL, score DESC, i.created_at LIMIT 5`).all(new Date(now - staleDays * DAY).toISOString().slice(0, 19).replace("T", " ")) as { id: string; title: string; score: number | null }[];
 
+  // company-man: status suggestions waiting for Richard, promoted projects waiting for Company Man's brief, fresh reviews.
+  const statusSuggestions = has("project_status_suggestions") ? (db.prepare(`SELECT s.id, s.project_id AS projectId, p.name AS project, s.from_status AS fromStatus, s.proposed_status AS proposedStatus, s.source_bot AS sourceBot, s.created_at AS createdAt
+    FROM project_status_suggestions s LEFT JOIN projects p ON p.id = s.project_id WHERE s.status = 'pending' ORDER BY s.created_at DESC LIMIT 20`).all() as any[]) : [];
+  const awaitingBrief = has("idea_promotions") ? (db.prepare(`SELECT pr.idea_id AS ideaId, p.name AS project, t.id AS taskId, pr.created_at AS promotedAt
+    FROM idea_promotions pr JOIN tasks t ON t.id = pr.task_id AND t.status = 'open' LEFT JOIN projects p ON p.id = pr.project_id ORDER BY pr.created_at DESC LIMIT 20`).all() as any[]) : [];
+  const recentReviews = has("idea_reviews") ? (db.prepare(`SELECT r.idea_id AS ideaId, i.title, r.verdict, r.priority, r.score, r.created_at AS createdAt
+    FROM idea_reviews r JOIN ideas i ON i.id = r.idea_id WHERE r.created_at >= ? ORDER BY r.created_at DESC LIMIT 10`).all(now - DAY) as any[]) : [];
+
   const approvalsPending = has("approvals") ? (db.prepare(`SELECT count(*) FROM approvals WHERE status = 'pending'`).pluck().get() as number) : 0;
 
   const parts: string[] = [];
@@ -60,10 +68,13 @@ export function onTrackBriefing(db: Database.Database, opts: { now?: number; sta
   if (waitingOn.length) parts.push(`${n(waitingOn.length, "project")} waiting on you: ${waitingOn.slice(0, 3).map(w => w.project).join(", ")}.`);
   if (stalledProjects.length) parts.push(`${n(stalledProjects.length, "project")} quiet for over ${staleDays} days: ${stalledProjects.slice(0, 3).map(p => p.name).join(", ")}.`);
   if (stuckIdeas.length) parts.push(`${n(stuckIdeas.length, "idea")} stuck in expansion.`);
+  if (recentReviews.length) parts.push(`Company Man reviewed ${n(recentReviews.length, "idea")}: ${recentReviews.slice(0, 3).map((r: any) => `${r.title} (${r.verdict})`).join(", ")}.`);
+  if (statusSuggestions.length) parts.push(`${n(statusSuggestions.length, "project status change")} waiting for your OK.`);
+  if (awaitingBrief.length) parts.push(`${n(awaitingBrief.length, "promoted project")} waiting for Company Man's brief.`);
   if (approvalsPending) parts.push(`${n(approvalsPending, "approval")} pending.`);
   const text = parts.join(" ") || "Nothing needs you right now.";
 
-  return { generatedAt: now, staleDays, text, tasks, botIdeas, waitingOn, stalledProjects, stuckIdeas, parkedIdeas: parked, approvalsPending };
+  return { generatedAt: now, staleDays, text, tasks, botIdeas, waitingOn, stalledProjects, stuckIdeas, parkedIdeas: parked, approvalsPending, statusSuggestions, awaitingBrief, recentReviews };
 }
 
 const Q = z.object({ staleDays: z.coerce.number().int().min(3).max(90).default(14) }).strict();
