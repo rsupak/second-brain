@@ -11,7 +11,7 @@ import { createExplorer, type LLM } from "./voice/explore.js";
 import { createSkillStore, ActiveDeepDiveError, SkillExistsError, NotFoundError } from "./skill-jobs.js";
 import { createTopicSkillStore } from "./topic-skills.js";
 import { CHAT_MODEL } from "./chat-routes.js";
-import { PERSONA_SYSTEM, polishSpoken, wantsDetail } from "./persona.js";
+import { PERSONA_SYSTEM, personaFastReply, polishSpoken, wantsDetail } from "./persona.js";
 
 /** Bailey's phone persona (defined in persona.ts). */
 export const JARVIS_SPOKEN_SYSTEM = PERSONA_SYSTEM;
@@ -114,6 +114,14 @@ export async function voiceTurnRoutes(
       if (existing.device_id && existing.device_id !== deviceId) {
         return reply.code(404).send({ error: "Voice session not found" });
       }
+    }
+
+    const fast = personaFastReply(parsed.data.text);
+    if (fast) { // weather / "what can you do": answered truthfully without the model guessing
+      const sid = parsed.data.sessionId ?? store.startSession({ channel: "voice", deviceId }).id;
+      store.addTurn(sid, "user", parsed.data.text, "voice");
+      store.addTurn(sid, "assistant", fast, "voice");
+      return { sessionId: sid, reply: fast };
     }
 
     const createIdea = runtime.createIdea ?? opts.createIdea;

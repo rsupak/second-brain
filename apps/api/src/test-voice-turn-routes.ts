@@ -107,6 +107,9 @@ const second = await post({ sessionId: firstBody.sessionId, text: "Thanks, that'
 const secondBody = second.json();
 check("second turn reuses the same session", second.statusCode === 200 && secondBody.sessionId === firstBody.sessionId, secondBody.sessionId);
 check("second turn appended more voice turns", store.turns(firstBody.sessionId).length === 4, store.turns(firstBody.sessionId).length);
+const weather = await post({ sessionId: firstBody.sessionId, text: "How's the weather?" }, auth);
+check("weather is declined plainly, not guessed", weather.statusCode === 200 && weather.json().reply === "I can't check the weather from here yet, Richard. A weather source isn't connected." && weather.json().sessionId === firstBody.sessionId, weather.json());
+check("fast reply is stored in the same session", store.turns(firstBody.sessionId).length === 6 && store.turns(firstBody.sessionId)[5]?.text === weather.json().reply, store.turns(firstBody.sessionId).length);
 
 const unknown = await post({ sessionId: "no-such-session", text: "Hello" }, auth);
 check("unknown sessionId is 404", unknown.statusCode === 404 && unknown.json().error === "Voice session not found", unknown.statusCode);

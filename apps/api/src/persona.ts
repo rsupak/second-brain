@@ -30,6 +30,7 @@ const CANNED: Array<[RegExp, string | ((...m: string[]) => string)]> = [
   [/^There's nothing to save yet\. Tell me about it first\.$/, "There's nothing to save yet, Richard. Tell me about it first."],
   [/^Sorry, I don't have a short answer for that\.$/, "I don't have a short answer for that one, Richard."],
   [/^I couldn't find an idea like that\. Try saying part of its title\.$/, "I can't find an idea like that, Richard. Try part of its title."],
+  [/^Nothing on your calendar (today|tomorrow|this weekend|this week)\.$/, (_m, w) => `Your calendar is clear ${w}, Richard.`],
   [/^Noted\.$/, "Noted, Richard."],
   [/^Okay\.$/, "Very well."],
 ];
@@ -130,4 +131,20 @@ export function polishSpoken(text: string, opts: { detail?: boolean } = {}): str
   }
   s = parts.join(" ").trim();
   return s || text.trim();
+}
+
+/** What the phone channel can actually do — kept truthful so "what can you do" never invents capabilities. */
+export const CAPABILITIES_REPLY =
+  "I can read your calendar, keep your task list, save and find your ideas, start research on a topic, and answer quick questions, Richard. " +
+  "Weather and messages are beyond my reach for now.";
+export const WEATHER_REPLY = "I can't check the weather from here yet, Richard. A weather source isn't connected.";
+
+/** Deterministic phone replies for questions the model would otherwise answer by guessing. */
+export function personaFastReply(userText: string): string | null {
+  const t = userText.toLowerCase().replace(/[’']/g, "'").replace(/[^a-z' ]+/g, " ").replace(/\s+/g, " ").trim().replace(/^(hey |ok |okay )?bailey /, "");
+  // Only questions: "add an idea: weather station" or "remind me to check the forecast" go to the normal flow.
+  const isAction = /^(please )?(add|save|note|remember|create|make|new|capture|log|write|put|schedule|remind|start|research|look into|deep dive)\b/.test(t) || userText.includes(":");
+  if (!isAction && t.split(" ").length <= 14 && /\b(weather|forecast|temperature outside|is it (going to )?(rain|snow)|will it (rain|snow)|how (hot|cold) is it)\b/.test(t)) return WEATHER_REPLY;
+  if (/^(so )?(what (can|do) you do|what are you able to do|what can you help (me )?with|what do you know how to do|what are your (skills|abilities|capabilities)|help)( for me)?$/.test(t)) return CAPABILITIES_REPLY;
+  return null;
 }

@@ -1,6 +1,6 @@
 // Bailey's phone persona: prompt rules, spoken-text polish, canned rewrites. Pure; no DB, no network.
 // Usage: npx tsx apps/api/src/test-persona.ts
-import { PERSONA_SYSTEM, polishSpoken, rewriteCanned, stripMarkdown, replaceSir, sentences, wantsDetail, MAX_WORDS } from "./persona.js";
+import { PERSONA_SYSTEM, personaFastReply, CAPABILITIES_REPLY, WEATHER_REPLY, polishSpoken, rewriteCanned, stripMarkdown, replaceSir, sentences, wantsDetail, MAX_WORDS } from "./persona.js";
 import { TASK_HINT } from "./voice/intent.js";
 
 let pass = 0, fail = 0;
@@ -64,6 +64,19 @@ for (const c of canned) {
 }
 check("idea title preserved in rewrite", rewriteCanned("Got it. I saved your idea: Solar dehydrator.") === "Done, Richard. Your idea is saved: Solar dehydrator.");
 check("non-canned text is left alone", rewriteCanned("Added: call Andrew, due tomorrow.") === "Added: call Andrew, due tomorrow.");
+
+check("empty calendar in persona voice", rewriteCanned("Nothing on your calendar today.") === "Your calendar is clear today, Richard.");
+check("empty calendar for a named day left alone", rewriteCanned("Nothing on your calendar on Friday.") === "Nothing on your calendar on Friday.");
+
+// fast replies: no guessing on weather or capabilities
+for (const q of ["how's the weather", "What's the weather like today?", "Hey Bailey, will it rain tomorrow?", "what's the forecast"])
+  check(`weather is declined plainly: ${q}`, personaFastReply(q) === WEATHER_REPLY, personaFastReply(q));
+for (const q of ["what can you do", "What can you do?", "Bailey, what can you help me with?", "what are your capabilities"])
+  check(`capabilities answered truthfully: ${q}`, personaFastReply(q) === CAPABILITIES_REPLY, personaFastReply(q));
+for (const q of ["what's on my plate today", "tell me a joke", "add an idea: weather station on the roof", "remind me to check the forecast friday", "research home weather stations", "what can you do about my calendar tomorrow"])
+  check(`not a fast reply: ${q}`, personaFastReply(q) === null, personaFastReply(q));
+for (const r of [CAPABILITIES_REPLY, WEATHER_REPLY])
+  check("fast reply already in persona voice", polishSpoken(r) === r && /\bRichard\b/.test(r) && words(r) <= 40, r);
 
 // idempotent (stored turn == spoken reply)
 const samples = [p1, p3, md, long, wordy, ...canned, "Shall I proceed with that, sir?", "It is 6.57 p.m. Nothing is due today."];
