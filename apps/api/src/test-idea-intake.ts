@@ -16,7 +16,7 @@ const Database = (await import("better-sqlite3")).default;
 const db = new Database(dbPath); db.pragma("busy_timeout = 5000");
 const one = (sql: string, ...a: unknown[]) => db.prepare(sql).pluck().get(...a) as any;
 const tableSql = (name: string) => (one(`SELECT sql FROM sqlite_master WHERE name = ?`, name) as string | undefined) ?? "";
-const otherTables = () => (db.prepare(`SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT IN ('idea_sources','project_updates') ORDER BY name`).all() as { name: string; sql: string }[]).map(r => `${r.name}:${r.sql}`).join("\n");
+const otherTables = () => (db.prepare(`SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT IN ('idea_sources','project_updates','project_status_suggestions','idea_reviews','idea_promotions') ORDER BY name`).all() as { name: string; sql: string }[]).map(r => `${r.name}:${r.sql}`).join("\n");
 const ideasSql = tableSql("ideas");
 const memoriesBefore = one(`SELECT count(*) FROM memories`);
 

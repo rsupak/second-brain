@@ -13,7 +13,7 @@ const check = (n: string, ok: boolean, d?: unknown) => { ok ? pass++ : fail++; c
 const Database = (await import("better-sqlite3")).default;
 const db = new Database(dbPath); db.pragma("busy_timeout = 5000");
 const one = (sql: string, ...a: unknown[]) => db.prepare(sql).pluck().get(...a) as any;
-const otherSchemas = () => (db.prepare(`SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT IN ('project_updates','idea_sources') ORDER BY name`).all() as any[]).map(r => `${r.name}:${r.sql}`).join("\n");
+const otherSchemas = () => (db.prepare(`SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT IN ('project_updates','idea_sources','project_status_suggestions','idea_reviews','idea_promotions') ORDER BY name`).all() as any[]).map(r => `${r.name}:${r.sql}`).join("\n");
 
 const U = await import("./project-updates.js");
 const pre = U.projectUpdateState(db);
@@ -61,6 +61,43 @@ res = await app.inject({ method: "GET", url: "/projects/context" });
 check("context: missing project param 400", res.statusCode === 400, res.statusCode);
 res = await app.inject({ method: "GET", url: `/projects/context?project=${encodeURIComponent(proj.name)}`, remoteAddress: "100.64.1.2" });
 check("context: tailnet without a device token 401", res.statusCode === 401, res.statusCode);
+// ---------- status suggestions: bots suggest, Richard approves ----------
+const statusOf = (id: string) => one(`SELECT status FROM projects WHERE id = ?`, id) as string;
+const pick = (cur: string) => (cur === "blocked" ? "active" : "blocked");
+const ps = db.prepare(`SELECT id, name FROM projects WHERE status != 'deleted' ORDER BY name`).all() as { id: string; name: string }[];
+const [pa, pb, pc] = [ps[0]!, ps[1]!, ps[2]!];
+const curA = statusOf(pa.id);
+const snapS = projectsSnapshot();
+res = await app.inject({ method: "POST", url: "/projects/updates", headers: J, payload: { project: pa.id, summary: "TEST: looks blocked on review", status: pick(curA), sourceBot: "company-man", externalKey: "cm:t:sg-a" } });
+const sgA = res.json().statusSuggestion;
+check("update with a different status -> pending suggestion; project row unchanged", res.statusCode === 201 && sgA?.status === "pending" && sgA.fromStatus === curA && sgA.proposedStatus === pick(curA) && projectsSnapshot() === snapS, sgA);
+res = await app.inject({ method: "POST", url: "/projects/updates", headers: J, payload: { project: pa.id, summary: "x", status: pick(curA), sourceBot: "company-man", externalKey: "cm:t:sg-a" } });
+check("repeat update key -> same suggestion, no second row", res.statusCode === 200 && res.json().statusSuggestion?.id === sgA.id && one(`SELECT count(*) FROM project_status_suggestions WHERE external_key = 'cm:t:sg-a#status'`) === 1);
+res = await app.inject({ method: "POST", url: "/projects/updates", headers: J, payload: { project: pb.id, summary: "TEST: same status", status: statusOf(pb.id) === "deleted" ? "active" : statusOf(pb.id), sourceBot: "bailey", externalKey: "cm:t:sg-same" } });
+check("update reporting the current status -> no suggestion", res.statusCode === 201 && res.json().statusSuggestion === null);
+res = await app.inject({ method: "GET", url: "/projects/status-suggestions" });
+check("GET /projects/status-suggestions lists the pending one with project name", res.statusCode === 200 && res.json().suggestions.some((x: any) => x.id === sgA.id && x.project === pa.name));
+res = await app.inject({ method: "POST", url: `/projects/status-suggestions/${sgA.id}/approve`, remoteAddress: "100.64.1.2", headers: J, payload: {} });
+check("approve from tailnet without a token: 401, nothing applied", res.statusCode === 401 && statusOf(pa.id) === curA, res.statusCode);
+res = await app.inject({ method: "POST", url: `/projects/status-suggestions/${sgA.id}/approve`, headers: J, payload: { note: "yes" } });
+check("approve -> 200, applied, project status changed to the proposal", res.statusCode === 200 && res.json().applied === true && statusOf(pa.id) === pick(curA) && res.json().suggestion.status === "approved", res.statusCode);
+res = await app.inject({ method: "POST", url: `/projects/status-suggestions/${sgA.id}/reject`, headers: J, payload: {} });
+check("reject after approve -> 409, stays approved", res.statusCode === 409 && statusOf(pa.id) === pick(curA), res.statusCode);
+// stale: Richard changes the project himself after the suggestion
+const curC = statusOf(pc.id);
+res = await app.inject({ method: "POST", url: "/projects/updates", headers: J, payload: { project: pc.id, summary: "TEST stale", status: pick(curC), sourceBot: "company-man", externalKey: "cm:t:sg-c" } });
+const sgC = res.json().statusSuggestion;
+res = await app.inject({ method: "PATCH", url: `/projects/${pc.id}`, headers: J, payload: { status: "paused" } });
+const afterPatch = statusOf(pc.id);
+res = await app.inject({ method: "POST", url: `/projects/status-suggestions/${sgC.id}/approve`, headers: J, payload: {} });
+check("approve after Richard changed the project -> 409 stale, his newer status kept, suggestion still pending", res.statusCode === 409 && statusOf(pc.id) === afterPatch && one(`SELECT status FROM project_status_suggestions WHERE id = ?`, sgC.id) === "pending", res.statusCode);
+res = await app.inject({ method: "POST", url: `/projects/status-suggestions/${sgC.id}/reject`, headers: J, payload: { note: "already handled" } });
+check("reject -> 200, project unchanged", res.statusCode === 200 && res.json().applied === false && statusOf(pc.id) === afterPatch, res.statusCode);
+res = await app.inject({ method: "POST", url: `/projects/status-suggestions/nope/approve`, headers: J, payload: {} });
+check("approve unknown suggestion -> 404", res.statusCode === 404, res.statusCode);
+res = await app.inject({ method: "GET", url: "/projects/status-suggestions?status=bogus" });
+check("list with bad status -> 400", res.statusCode === 400, res.statusCode);
+
 res = await app.inject({ method: "GET", url: "/projects" });
 check("GET /projects still works", res.statusCode === 200 && Array.isArray(res.json().projects));
 check("no other table schema changed", otherSchemas() === schemasAfterStart && one(`SELECT sql FROM sqlite_master WHERE name='project_updates'`) === sql1);
