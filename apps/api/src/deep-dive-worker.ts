@@ -5,6 +5,7 @@ import { liveFetch, searxngSearch, type Idea } from "./research.js";
 import { ensureSkillTables } from "./skills-schema.js";
 import { createSkillStore, MAX_ATTEMPTS, type DeepDiveJob, type DeepDivePayload } from "./skill-jobs.js";
 import { runDeepDive } from "./deep-dive.js";
+import { claimIfIdle, withVoicePause, VoicePauseLostError } from "./voice-pause.js";
 
 const db = new Database(process.env.BRAIN_DB ?? "./data/brain.sqlite");
 db.pragma("journal_mode = WAL");
@@ -24,13 +25,18 @@ async function processJob(job: DeepDiveJob) {
     const idea = db.prepare(`SELECT id, title, content FROM ideas WHERE id = ?`).get(ideaId) as Idea | undefined;
     if (!idea) throw new Error("Idea not found");
     console.log(`Deep dive v${version}: ${idea.title}`);
+    const ctl = { db, stillOwned: () => store.owns(job), renew: () => store.renew(job), log: (m: string) => console.log(`  ${m}`) };
     const v = await runDeepDive(db, skillId, idea, {
-      search, searchScience, fetch: liveFetch, embed: texts => embedTexts(texts), llm: generateResponse,
+      search, searchScience, fetch: liveFetch, embed: withVoicePause(texts => embedTexts(texts), ctl), llm: withVoicePause(generateResponse, ctl),
       log: m => console.log(`  ${m}`), stillOwned: () => store.owns(job)
     });
     const result = store.complete(job, v);
     console.log(`Completed ${job.id}: ${JSON.stringify(result)}`);
   } catch (error) {
+    if (error instanceof VoicePauseLostError) {
+      console.warn(`Job ${job.id} is no longer owned by this worker; result discarded.`);
+      return;
+    }
     const message = error instanceof Error ? error.message : String(error);
     const { owned, retry, delay } = store.fail(job, message);
     if (!owned) { console.warn(`Job ${job.id} is no longer owned by this worker; result discarded.`); return; }
@@ -44,7 +50,7 @@ async function tick() {
   if (busy) return;
   busy = true;
   let did = false;
-  try { const job = store.claim(); if (job) { did = true; await processJob(job); } }
+  try { const job = claimIfIdle(db, () => store.claim()); if (job) { did = true; await processJob(job); } }
   catch (error) { console.error("Deep-dive worker error:", error); }
   finally {
     busy = false;

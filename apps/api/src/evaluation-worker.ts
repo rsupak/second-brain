@@ -6,6 +6,7 @@ import {
   createEvaluationJobStore,
   type EvaluationJob
 } from "./evaluation-jobs.js";
+import { claimIfIdle, withVoicePause, VoicePauseLostError } from "./voice-pause.js";
 
 const db = new Database(process.env.BRAIN_DB ?? "./data/brain.sqlite");
 db.pragma("journal_mode = WAL");
@@ -70,7 +71,11 @@ async function evaluate(job: EvaluationJob) {
   const flaggedClaims = detectClaims(idea.content);
   const startedAt = Date.now();
 
-  const raw = await generateResponse([
+  const llm = withVoicePause(generateResponse, {
+    db, stillOwned: () => store.owns(job), renew: () => store.renew(job),
+    log: m => console.log(m)
+  });
+  const raw = await llm([
     {
       role: "system",
       content: `You evaluate proposed ideas of any kind (software, hardware, research, business, personal, or other).
@@ -192,6 +197,10 @@ async function processJob(job: EvaluationJob) {
   try {
     await evaluate(job);
   } catch (error) {
+    if (error instanceof VoicePauseLostError) {
+      console.warn(`Evaluation job ${job.id} is no longer owned by this worker; result discarded.`);
+      return;
+    }
     const message = error instanceof Error
       ? error.message
       : String(error);
@@ -225,7 +234,7 @@ async function tick() {
   busy = true;
 
   try {
-    const job = store.claim();
+    const job = claimIfIdle(db, () => store.claim());
     if (job) await processJob(job);
   } catch (error) {
     console.error("Evaluation worker error:", error);
