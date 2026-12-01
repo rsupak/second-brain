@@ -1,4 +1,6 @@
 // POST /voice/tts — device-token auth (same global guard as /command-center), streams audio/mpeg.
+// Optional "format": "pcm_22050" (or pcm_16000/pcm_24000) returns raw 16-bit little-endian mono PCM (audio/pcm) so the
+// phone can start playing on the first chunk; the default stays MP3 (unchanged).
 // Missing ElevenLabs key → 503. Vendor errors → 502. Bad body → 400. In-memory per-device rate limit + disk cache.
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -40,16 +42,20 @@ export function resetTts(opts: TtsRuntime = {}) {
   buckets.clear();
 }
 
+export const PCM_FORMATS = ["pcm_16000", "pcm_22050", "pcm_24000"] as const;
 const Body = z.object({
   text: z.string().trim().min(1).max(2000),
+  format: z.enum(["mp3", ...PCM_FORMATS]).optional(),
 });
 
 function cacheDir(): string {
   return runtime.cacheDir ?? process.env.TTS_CACHE_DIR ?? "./data/tts-cache";
 }
 
-function cacheKey(voice: string, model: string, text: string): string {
-  return createHash("sha256").update(`${voice}\0${model}\0${text}`, "utf8").digest("hex");
+function cacheKey(voice: string, model: string, text: string, format?: string): string {
+  // MP3 keys are unchanged so the existing cache keeps working; PCM gets its own key.
+  const f = format && format !== "mp3" ? `\0${format}` : "";
+  return createHash("sha256").update(`${voice}\0${model}\0${text}${f}`, "utf8").digest("hex");
 }
 
 function deviceKey(request: FastifyRequest): string {
@@ -71,9 +77,9 @@ function allow(key: string, now: number, limit = runtime.rateLimit ?? TTS_RATE_L
   return true;
 }
 
-async function readCache(dir: string, key: string): Promise<Buffer | null> {
+async function readCache(dir: string, key: string, ext = "mp3"): Promise<Buffer | null> {
   try {
-    const p = join(dir, `${key}.mp3`);
+    const p = join(dir, `${key}.${ext}`);
     const st = await stat(p);
     if (!st.isFile() || st.size === 0) return null;
     return await readFile(p);
@@ -82,9 +88,9 @@ async function readCache(dir: string, key: string): Promise<Buffer | null> {
   }
 }
 
-async function writeCache(dir: string, key: string, audio: Buffer): Promise<void> {
+async function writeCache(dir: string, key: string, audio: Buffer, ext = "mp3"): Promise<void> {
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, `${key}.mp3`), audio, { mode: 0o600 });
+  await writeFile(join(dir, `${key}.${ext}`), audio, { mode: 0o600 });
 }
 
 export async function ttsRoutes(app: FastifyInstance) {
@@ -97,7 +103,12 @@ export async function ttsRoutes(app: FastifyInstance) {
     }
 
     const getApiKey = runtime.getApiKey ?? (() => process.env.ELEVENLABS_API_KEY?.trim() || undefined);
+    const pcm = parsed.data.format && parsed.data.format !== "mp3" ? parsed.data.format : undefined;
+    const ext = pcm ? "pcm" : "mp3";
+    const mime = pcm ? "audio/pcm" : "audio/mpeg";
+    if (pcm) reply.header("x-audio-format", `${pcm};s16le;mono`);
     const client = createElevenLabsClient({
+      ...(pcm ? { outputFormat: pcm } : {}),
       fetch: runtime.fetch,
       getApiKey,
       voiceId: runtime.voiceId,
@@ -106,13 +117,13 @@ export async function ttsRoutes(app: FastifyInstance) {
     });
     const voice = client.voiceId();
     const preferred = client.preferredModel();
-    const key = cacheKey(voice, preferred, parsed.data.text);
+    const key = cacheKey(voice, preferred, parsed.data.text, pcm);
     const dir = cacheDir();
-    const hit = await readCache(dir, key);
+    const hit = await readCache(dir, key, ext);
     if (hit) {
       reply.header("x-tts-cache", "hit");
       reply.header("x-tts-model", preferred);
-      return reply.type("audio/mpeg").send(Readable.from(hit));
+      return reply.type(mime).send(Readable.from(hit));
     }
 
     if (!getApiKey()) {
@@ -130,8 +141,8 @@ export async function ttsRoutes(app: FastifyInstance) {
           flush(cb) {
             const audio = Buffer.concat(chunks);
             if (!audio.length) return cb();
-            const writes = [writeCache(dir, key, audio)];
-            if (result.model !== preferred) writes.push(writeCache(dir, cacheKey(voice, result.model, parsed.data.text), audio));
+            const writes = [writeCache(dir, key, audio, ext)];
+            if (result.model !== preferred) writes.push(writeCache(dir, cacheKey(voice, result.model, parsed.data.text, pcm), audio, ext));
             Promise.all(writes).then(() => cb(), () => cb()); // a cache write failure never breaks playback
           },
         });
@@ -141,7 +152,7 @@ export async function ttsRoutes(app: FastifyInstance) {
         reply.header("x-tts-cache", "miss");
         reply.header("x-tts-model", result.model);
         reply.header("x-tts-stream", "1");
-        return reply.type("audio/mpeg").send(src.pipe(tee));
+        return reply.type(mime).send(src.pipe(tee));
       } catch (err) {
         return ttsError(err);
       }
@@ -150,11 +161,11 @@ export async function ttsRoutes(app: FastifyInstance) {
     try {
       const result = await client.speak(parsed.data.text);
       // Store under the preferred-model key so a fallback still serves later requests without a vendor call.
-      await writeCache(dir, key, result.audio);
-      if (result.model !== preferred) await writeCache(dir, cacheKey(voice, result.model, parsed.data.text), result.audio);
+      await writeCache(dir, key, result.audio, ext);
+      if (result.model !== preferred) await writeCache(dir, cacheKey(voice, result.model, parsed.data.text, pcm), result.audio, ext);
       reply.header("x-tts-cache", "miss");
       reply.header("x-tts-model", result.model);
-      return reply.type("audio/mpeg").send(Readable.from(result.audio));
+      return reply.type(mime).send(Readable.from(result.audio));
     } catch (err) {
       return ttsError(err);
     }

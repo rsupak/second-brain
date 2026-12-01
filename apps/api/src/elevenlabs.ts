@@ -68,7 +68,7 @@ export function createElevenLabsClient(opts: ElevenLabsClientOptions = {}) {
       headers: {
         "xi-api-key": apiKey,
         "content-type": "application/json",
-        accept: "audio/mpeg",
+        accept: outputFormat().startsWith("pcm") ? "audio/pcm" : "audio/mpeg",
       },
       body: JSON.stringify({ text, model_id: model }),
     });

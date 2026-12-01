@@ -159,6 +159,19 @@ const hit = await app.inject({
 check("cache hit returns 200 audio/mpeg", hit.statusCode === 200 && String(hit.headers["content-type"]).includes("audio/mpeg") && Buffer.from(hit.rawPayload).equals(AUDIO));
 check("cache hit skips the vendor", calls.length === before && hit.headers["x-tts-cache"] === "hit", { calls: calls.length, cache: hit.headers["x-tts-cache"] });
 
+calls = [];
+const pcm = await app.inject({
+  method: "POST", url: "/voice/tts", remoteAddress: remote, headers: auth,
+  payload: { text: "Good afternoon, sir. Your briefing is ready.", format: "pcm_22050" },
+});
+check("format pcm_22050 returns audio/pcm and asks the vendor for PCM", pcm.statusCode === 200 && String(pcm.headers["content-type"]).includes("audio/pcm")
+  && pcm.headers["x-audio-format"] === "pcm_22050;s16le;mono" && /output_format=pcm_22050/.test(calls[0]?.url ?? ""), { status: pcm.statusCode, type: pcm.headers["content-type"], url: (calls[0]?.url ?? "").replace(/^.*\?/, "?") });
+check("PCM is cached separately from MP3 (same text missed the MP3 cache)", calls.length === 1 && pcm.headers["x-tts-cache"] === "miss", calls.length);
+const pcmHit = await app.inject({ method: "POST", url: "/voice/tts", remoteAddress: remote, headers: auth, payload: { text: "Good afternoon, sir. Your briefing is ready.", format: "pcm_22050" } });
+check("PCM cache hit is still audio/pcm", pcmHit.headers["x-tts-cache"] === "hit" && String(pcmHit.headers["content-type"]).includes("audio/pcm") && calls.length === 1);
+const badFmt = await app.inject({ method: "POST", url: "/voice/tts", remoteAddress: remote, headers: auth, payload: { text: "Hi", format: "wav" } });
+check("unknown format is 400", badFmt.statusCode === 400, badFmt.statusCode);
+
 fetchMode = "fail";
 calls = [];
 const vendorFail = await app.inject({
