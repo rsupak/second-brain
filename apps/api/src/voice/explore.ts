@@ -12,6 +12,7 @@ import { createConversationStore, loadIdeaVectors, ensureIdeaEmbeddings, IDLE_MS
 import { cosine, fromBlob } from "../research.js";
 import { createTaskStore, createTaskAgent, type TaskStore } from "../tasks.js";
 import { createCalendar, calendarConfigured, calendarTurn, parseCalendarQuery } from "../calendar.js";
+import { calendarRoute, calendarClaimDays } from "./calendar-follow.js";
 
 export type Intent =
   | { kind: "capture"; content: string }
@@ -488,6 +489,21 @@ export function createExplorer(d: ExplorerDeps) {
     }
     const prior = sess ? store.turns(sess.id) : [];
     const followUp = calendarFollowUp(text, [...prior].reverse().find(t => t.role === "user")?.text);
+    const calRoute = calendarRoute(text, prior.filter(t => t.role === "user").map(t => t.text));
+    /** Real calendar answers for [queries] (first one re-fetches the feed when [fresh]); null if none applied. */
+    const calendarAnswer = async (queries: string[], fresh: boolean): Promise<string | null> => {
+      const tc = now(); const parts: string[] = [];
+      for (const cq of queries) { const r = await calendarTurn(cq, calendar, new Date(now()), undefined, { fresh: fresh && !parts.length }); if (r && !parts.includes(r.reply)) parts.push(r.reply); }
+      timings.calendar = (timings.calendar ?? 0) + (now() - tc); if (fresh) timings.calendarFresh = 1;
+      return parts.length ? parts.join(" ") : null;
+    };
+    /** A model reply that states what's on a named day is a guess (the model never sees the calendar): swap in the real answer. */
+    const checkCalendarClaims = async (reply: string): Promise<string> => {
+      if (!calendar) return reply;
+      const days = calendarClaimDays(reply); if (!days.length) return reply;
+      const real = await calendarAnswer(days, false); if (!real) return reply;
+      log("calendar claim replaced", JSON.stringify({ days })); timings.calendarClaim = 1; return real;
+    };
     let intent = parseIntent(text);
     const pending: Pending | null = sess?.state ? JSON.parse(sess.state).pending ?? null : null;
     // Navigation turns (open/confirm/recap/close) are not stored: history keeps only the substance of the conversation.
@@ -499,8 +515,12 @@ export function createExplorer(d: ExplorerDeps) {
     { // tasks + calendar: deterministic, before the idea/skill flows (a pending idea/skill question wins only for yes/no)
       const tr = pending && (pending.kind === "save_idea" || pending.kind === "save_skill") && /^(yes|yeah|yep|sure|ok|okay|no|nope|nah|cancel)\b/i.test(text.trim()) ? null : tasks.handle("voice:" + deviceId, text, "voice");
       if (tr) return record(sess, { reply: tr.reply, emotion: tr.intent === "task_complete" ? "happy" : "neutral", intent: tr.intent });
-      const cr = await calendarTurn(followUp ?? text, calendar, new Date(now()));
-      if (cr) return record(sess, { reply: cr.reply, emotion: "neutral", intent: cr.intent });
+      if (calRoute && !(pending && /^(yes|yeah|yep|sure|ok|okay|no|nope|nah|cancel)\b/i.test(text.trim()))) {
+        const a = await calendarAnswer(calRoute.queries, calRoute.recheck);
+        if (a) return record(sess, { reply: calRoute.recheck ? `I rechecked. ${a}` : a, emotion: "neutral", intent: calRoute.recheck ? "calendar_recheck" : "calendar" });
+      }
+      const tc = now(); const cr = await calendarTurn(followUp ?? text, calendar, new Date(now()));
+      if (cr) { timings.calendar = now() - tc; return record(sess, { reply: cr.reply, emotion: "neutral", intent: cr.intent }); }
     }
 
     if (intent.kind === "capture") {
@@ -599,10 +619,11 @@ export function createExplorer(d: ExplorerDeps) {
     if (!active) {
       if (intent.kind === "note" || intent.kind === "evaluation")
         return { reply: "Open an idea first. For example, say: let's talk about the habit tracker.", emotion: "neutral", intent: intent.kind, timings };
-      const t1 = now(); const reply = capReply(capGuard(honestyGuard(await d.generalAnswer(text, voiceHistory(prior)), false, "I haven't saved anything. Say: add it as a skill, to create one.").text)); timings.llm = now() - t1;
+      const t1 = now(); const answered = capReply(capGuard(honestyGuard(await d.generalAnswer(text, voiceHistory(prior)), false, "I haven't saved anything. Say: add it as a skill, to create one.").text)); timings.llm = now() - t1;
+      const reply = await checkCalendarClaims(answered);
       // General questions are kept in an idea-less voice session so "make this an idea" can use them.
       if (!sess) sess = store.startSession({ channel: "voice", deviceId });
-      return record(sess, { reply, emotion: "neutral", intent: "general" });
+      return record(sess, { reply, emotion: "neutral", intent: reply === answered ? "general" : "calendar_checked" });
     }
     const ideaId = active.idea_id!;
     if (intent.kind === "note") {
@@ -627,7 +648,8 @@ export function createExplorer(d: ExplorerDeps) {
     const g0 = finishGrounded(raw, ctx.facts);
     const g = { ...g0, text: capReply(capGuard(honestyGuard(g0.text, false, "I haven't saved anything. Say: add it as a skill, to create one.").text)) };
     log("grounded", JSON.stringify({ facts: ctx.facts.map(f => [f.tag, f.source, f.sim.toFixed(3)]), used: g.used }));
-    return record(active, { reply: g.text || "Sorry, I don't have a short answer for that.", emotion: "neutral", intent: "grounded" });
+    const greply = g.text ? await checkCalendarClaims(g.text) : "Sorry, I don't have a short answer for that.";
+    return record(active, { reply: greply, emotion: "neutral", intent: greply === g.text || !g.text ? "grounded" : "calendar_checked" });
   }
 
   return { tasks, taskStore, calendar, setTutor, tutorOf, handle, sweepIdle, summarize, recap, match, loadContext, store, draftIdea, proposeSkill, confirmIdea, confirmSkill, webMessage, closeSession, flush: () => Promise.all([...pendingSummaries]) };

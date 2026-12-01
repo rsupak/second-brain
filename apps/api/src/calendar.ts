@@ -63,9 +63,10 @@ export function createCalendar(opts: { source?: IcsSource; now?: () => number; c
     const text = await res.text(); if (!/BEGIN:VCALENDAR/.test(text)) throw new Error("response is not iCal");
     return text;
   });
-  async function ics(): Promise<{ text: string; stale: boolean }> {
-    if (mem && now() - mem.at < ttl) return { text: mem.text, stale: false };
-    try { const st = statSync(file); if (now() - st.mtimeMs < ttl) { mem = { at: st.mtimeMs, text: readFileSync(file, "utf8") }; return { text: mem.text, stale: false }; } } catch {}
+  /** [o.fresh]: skip the memory and file cache and fetch the feed now (a "double-check"); falls back to the saved copy if the fetch fails. */
+  async function ics(o: { fresh?: boolean } = {}): Promise<{ text: string; stale: boolean }> {
+    if (!o.fresh && mem && now() - mem.at < ttl) return { text: mem.text, stale: false };
+    if (!o.fresh) try { const st = statSync(file); if (now() - st.mtimeMs < ttl) { mem = { at: st.mtimeMs, text: readFileSync(file, "utf8") }; return { text: mem.text, stale: false }; } } catch {}
     try {
       const text = await source(); mem = { at: now(), text };
       try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file + ".tmp", text, { mode: 0o600 }); renameSync(file + ".tmp", file); chmodSync(file, 0o600); } catch (e: any) { log("cache write failed", redact(String(e?.message ?? e))); }
@@ -77,7 +78,7 @@ export function createCalendar(opts: { source?: IcsSource; now?: () => number; c
       throw new Error("calendar unavailable");
     }
   }
-  return { ics, async events(fromDay: string, toDay: string) { const r = await ics(); return { events: eventsBetween(r.text, fromDay, toDay), stale: r.stale }; } };
+  return { ics, async events(fromDay: string, toDay: string, o: { fresh?: boolean } = {}) { const r = await ics(o); return { events: eventsBetween(r.text, fromDay, toDay), stale: r.stale }; } };
 }
 
 // ---------- intent + spoken answer ----------
@@ -121,10 +122,10 @@ export function describeEvents(events: CalEvent[], q: CalQuery, today: string, t
 }
 
 /** Answers a calendar question, or returns null if the text is not one. */
-export async function calendarTurn(text: string, cal: ReturnType<typeof createCalendar> | null, now = new Date(), tz = BRAIN_TZ): Promise<{ reply: string; intent: "calendar" } | null> {
+export async function calendarTurn(text: string, cal: ReturnType<typeof createCalendar> | null, now = new Date(), tz = BRAIN_TZ, o: { fresh?: boolean } = {}): Promise<{ reply: string; intent: "calendar" } | null> {
   const q = parseCalendarQuery(text); if (!q) return null;
   if (!cal || !calendarConfigured() && !(cal as any).__test) return { reply: "I don't have your calendar connected yet.", intent: "calendar" };
   const today = localYMD(now, tz); const [from, to] = rangeDays(q, today);
-  try { const r = await cal.events(from, to); return { reply: describeEvents(r.events, q, today, tz) + (r.stale ? " That's from my last saved copy." : ""), intent: "calendar" }; }
+  try { const r = await cal.events(from, to, o); return { reply: describeEvents(r.events, q, today, tz) + (r.stale ? " That's from my last saved copy." : ""), intent: "calendar" }; }
   catch { return { reply: "Sorry, I couldn't reach your calendar just now.", intent: "calendar" }; }
 }
