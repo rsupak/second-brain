@@ -48,6 +48,11 @@ export function createSkillStore(db: Database.Database) {
     WHERE id = ? AND type = '${T}' AND attempts = ?
       AND (status = 'pending' OR (status = 'running' AND (lease_until IS NULL OR lease_until <= ?)))`);
   const checkOwnership = db.prepare(`SELECT id FROM jobs WHERE id = ? AND status = 'running' AND lease_owner = ? AND lease_until > ?`);
+
+  const renewLease = db.prepare(`
+    UPDATE jobs SET lease_until = ?
+    WHERE id = ? AND status = 'running' AND lease_owner = ? AND lease_until > ?
+  `);
   const markCompleted = db.prepare(`
     UPDATE jobs SET status = 'completed', result = ?, completed_at = CURRENT_TIMESTAMP, error = NULL,
       lease_until = NULL, lease_owner = NULL, run_after = 0
@@ -144,6 +149,10 @@ export function createSkillStore(db: Database.Database) {
     refresh: (skillId: string) => refreshTx.immediate(skillId),
     claim: (): DeepDiveJob | undefined => claimTx.immediate(),
     owns: (job: DeepDiveJob) => !!checkOwnership.get(job.id, job.lease_owner, Date.now()),
+    renew: (job: DeepDiveJob, leaseMs = LEASE_MS): boolean => {
+      const now = Date.now();
+      return renewLease.run(now + leaseMs, job.id, job.lease_owner, now).changes === 1;
+    },
     complete: (job: DeepDiveJob, v: SkillVersionInput) => completeTx.immediate(job, v),
     fail: (job: DeepDiveJob, message: string) => failTx.immediate(job, message)
   };

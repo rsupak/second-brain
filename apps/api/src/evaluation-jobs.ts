@@ -86,6 +86,11 @@ export function createEvaluationJobStore(db: Database.Database) {
       AND lease_until > ?
   `);
 
+  const renewLease = db.prepare(`
+    UPDATE evaluation_jobs SET lease_until = ?
+    WHERE id = ? AND status = 'running' AND lease_owner = ? AND lease_until > ?
+  `);
+
   const upsertEvaluation = db.prepare(`
     INSERT INTO idea_evaluations (
       idea_id,
@@ -192,6 +197,16 @@ export function createEvaluationJobStore(db: Database.Database) {
     /** Save the evaluation and complete the job, only if this worker still owns it. */
     saveResult(job: EvaluationJob, evaluation: Evaluation): void {
       saveTx.immediate(job, evaluation);
+    },
+
+    owns(job: EvaluationJob): boolean {
+      return !!checkOwnership.get(job.id, job.lease_owner, Date.now());
+    },
+
+    /** Extend the lease, only if this worker still owns an unexpired one. */
+    renew(job: EvaluationJob, leaseMs = LEASE_MS): boolean {
+      const now = Date.now();
+      return renewLease.run(now + leaseMs, job.id, job.lease_owner, now).changes === 1;
     },
 
     /** Record a failure, only if this worker still owns the job. */
