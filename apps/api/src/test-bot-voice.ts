@@ -105,8 +105,8 @@ check("voice project unknown: honest reply", /couldn't find a project called fli
 
 r = await say("Brief me");
 check("voice brief: on-track text incl. Company Man review and brief waiting", /Company Man reviewed 1 idea: Zephyr garden irrigation planner \(go\)/.test(r.reply) && /\d+ promoted projects? waiting for Company Man's brief/.test(r.reply), r.reply);
-const sessTurns = one(`SELECT count(*) FROM conversation_turns WHERE session_id = ?`, r.sid);
-check("voice turns are recorded in the voice session (user + assistant)", sessTurns === 2, sessTurns);
+const lastTwo = db.prepare(`SELECT role, text FROM conversation_turns WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 2`).all(r.sid) as any[];
+check("voice turns are recorded in the device's voice session (user + assistant)", lastTwo[1]?.role === "user" && lastTwo[1]?.text === "Brief me" && lastTwo[0]?.role === "assistant", lastTwo.map(x => x.role));
 check("none of these voice answers called the model", llmCalls === 0, llmCalls);
 r = await say("Tell me a joke");
 check("ordinary questions still go to the normal pipeline", llmCalls > 0 && r.code === 200, { llmCalls });

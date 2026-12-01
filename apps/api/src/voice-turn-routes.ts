@@ -6,8 +6,8 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type Database from "better-sqlite3";
 import { z } from "zod";
 import { createHash } from "node:crypto";
-import { createConversationStore } from "./conversations.js";
-import { createExplorer, type LLM } from "./voice/explore.js";
+import { createConversationStore, IDLE_MS, type Session } from "./conversations.js";
+import { createExplorer, type LLM, type ChatTurn } from "./voice/explore.js";
 import { createSkillStore, ActiveDeepDiveError, SkillExistsError, NotFoundError } from "./skill-jobs.js";
 import { createTopicSkillStore } from "./topic-skills.js";
 import { CHAT_MODEL } from "./chat-routes.js";
@@ -22,7 +22,7 @@ export const VOICE_TURN_MAX_CHARS = 2000;
 export type VoiceTurnRuntime = {
   llm?: LLM;
   embed?: (xs: string[]) => Promise<number[][]>;
-  generalAnswer?: (q: string) => Promise<string>;
+  generalAnswer?: (q: string, history?: ChatTurn[]) => Promise<string>;
   calendar?: unknown;
   now?: () => number;
   deviceIdForRequest?: (request: FastifyRequest) => string;
@@ -56,11 +56,12 @@ async function defaultEmbed(xs: string[]) {
   return (await import("./ai.js")).embedTexts(xs);
 }
 
-async function defaultGeneralAnswer(q: string) {
+async function defaultGeneralAnswer(q: string, history: ChatTurn[] = []) {
   const llm = runtime.llm ?? defaultLlm;
   return llm(
     [
       { role: "system", content: JARVIS_SPOKEN_SYSTEM },
+      ...history,
       { role: "user", content: q },
     ],
     { numPredict: 150, temperature: 0.3 },
@@ -89,7 +90,8 @@ export async function voiceTurnRoutes(
   opts: { db: Database.Database; createIdea: (title: string, content: string) => Promise<{ id: string; title: string }> },
 ) {
   const db = opts.db;
-  const store = createConversationStore(db);
+  // Same clock as the explorer so turn order and idle checks agree (tests inject runtime.now).
+  const store = createConversationStore(db, () => (runtime.now ?? Date.now)());
   const skills = createSkillStore(db);
   const topics = createTopicSkillStore(db);
   const skillResult = (fn: () => any) => {
@@ -116,10 +118,19 @@ export async function voiceTurnRoutes(
         return reply.code(404).send({ error: "Voice session not found" });
       }
     }
+    // Resolve the session once and use it for every path below: the phone's session if it is still open and not
+    // idle, else this device's open non-idle session, else none (a new one is started only when a turn is stored).
+    // Turns are never appended to an ended session.
+    const nowMs = (runtime.now ?? Date.now)();
+    const usable = (s: Session | undefined) => !!s && !s.ended_at && nowMs - s.last_activity_at <= IDLE_MS;
+    const fromPhone = parsed.data.sessionId ? store.getSession(parsed.data.sessionId) : undefined;
+    const fromDevice = store.activeForDevice(deviceId);
+    const resolved = usable(fromPhone) ? fromPhone : usable(fromDevice) ? fromDevice : undefined;
+    const sessionFor = () => resolved?.id ?? store.startSession({ channel: "voice", deviceId }).id;
 
     const fast = personaFastReply(parsed.data.text);
     if (fast) { // weather / "what can you do": answered truthfully without the model guessing
-      const sid = parsed.data.sessionId ?? store.startSession({ channel: "voice", deviceId }).id;
+      const sid = sessionFor();
       store.addTurn(sid, "user", parsed.data.text, "voice");
       store.addTurn(sid, "assistant", fast, "voice");
       return { sessionId: sid, reply: fast };
@@ -130,7 +141,7 @@ export async function voiceTurnRoutes(
     const botIntent = detectBotVoiceIntent(parsed.data.text);
     const botAnswer = botIntent ? answerBotVoice(db, botIntent, runtime.now ? { now: runtime.now() } : {}) : null;
     if (botAnswer) {
-      const sid = parsed.data.sessionId ?? store.startSession({ channel: "voice", deviceId }).id;
+      const sid = sessionFor();
       store.addTurn(sid, "user", parsed.data.text, "voice");
       store.addTurn(sid, "assistant", botAnswer, "voice");
       return { sessionId: sid, reply: botAnswer };
@@ -150,13 +161,13 @@ export async function voiceTurnRoutes(
       createIdea,
       createSkill: async id => skillResult(() => skills.create(id)),
       createTopicSkill: async (t, s, sid, rel) => skillResult(() => topics.create(t, s, sid, rel ?? null)),
-      generalAnswer: q => (runtime.generalAnswer ?? defaultGeneralAnswer)(q),
+      generalAnswer: (q, history) => (runtime.generalAnswer ?? defaultGeneralAnswer)(q, history),
       ...("calendar" in runtime ? { calendar: runtime.calendar as never } : {}),
       polish,
     });
 
     try {
-      const r = await ex.handle(deviceId, parsed.data.text);
+      const r = await ex.handle(deviceId, parsed.data.text, resolved ? { sessionId: resolved.id } : {});
       const spoken = polish(r.reply);
       let sessionId = r.sessionId;
       if (!sessionId) {

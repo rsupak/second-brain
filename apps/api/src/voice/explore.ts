@@ -11,7 +11,7 @@ import { detectTutorToggle, linkedSkills, skillFacts, tutorSystem, finishTutor, 
 import { createConversationStore, loadIdeaVectors, ensureIdeaEmbeddings, IDLE_MS, type ConversationStore, type Session, type Turn } from "../conversations.js";
 import { cosine, fromBlob } from "../research.js";
 import { createTaskStore, createTaskAgent, type TaskStore } from "../tasks.js";
-import { createCalendar, calendarConfigured, calendarTurn } from "../calendar.js";
+import { createCalendar, calendarConfigured, calendarTurn, parseCalendarQuery } from "../calendar.js";
 
 export type Intent =
   | { kind: "capture"; content: string }
@@ -131,7 +131,8 @@ export type ExplorerDeps = {
   createIdea: (title: string, content: string) => Promise<{ id: string; title: string }>;
   /** Topic skill (no parent idea of Richard's): POST /skills/topic logic. */
   createTopicSkill: (topic: string, seed: string, sessionId: string | null, relatedIdeaId?: string | null) => Promise<{ status: number; body: any }>;
-  generalAnswer: (q: string) => Promise<string>;
+  /** General (no idea open) answer. [history] = recent turns of this voice session, oldest first (see voiceHistory). */
+  generalAnswer: (q: string, history?: ChatTurn[]) => Promise<string>;
   now?: () => number; log?: (...a: unknown[]) => void; idleMs?: number;
   /** Read-only calendar (null = not configured). Default: created when GOOGLE_FAMILY_ICS_URL is set. */
   calendar?: ReturnType<typeof createCalendar> | null;
@@ -158,6 +159,28 @@ export const SOURCE_HINT = "Prefer primary sources: official documentation, spec
 export const SKILL_FIT = Number(process.env.SKILL_FIT_MIN_SIM ?? 0.6);
 const KEYWORD = /\b(make|turn) (this|that|it)\b.*\b(an idea|a skill)\b|\badd this as a skill\b/i;
 export function parseJsonObject(s: string): any { const m = /\{[\s\S]*\}/.exec(s); if (!m) return null; try { return JSON.parse(m[0]); } catch { return null; } }
+export type ChatTurn = { role: "user" | "assistant"; content: string };
+/** Voice history limits: about 8 turns, 600 chars each, 3000 chars total (fits the 4096-token voice context). */
+export const VOICE_HISTORY = {
+  turns: Number(process.env.VOICE_HISTORY_TURNS ?? 8),
+  perTurn: Number(process.env.VOICE_HISTORY_TURN_CHARS ?? 600),
+  total: Number(process.env.VOICE_HISTORY_TOTAL_CHARS ?? 3000),
+};
+/** Recent user/assistant turns as chat messages, oldest first. Notes are dropped; long turns are cut; the oldest
+ *  turns are dropped first to fit the total. Never starts with an assistant turn (models expect user first). */
+export function voiceHistory(turns: Turn[], lim = VOICE_HISTORY): ChatTurn[] {
+  let out = turns.filter(t => (t.role === "user" || t.role === "assistant") && t.text.trim())
+    .slice(-lim.turns).map(t => ({ role: t.role as "user" | "assistant", content: t.text.length > lim.perTurn ? t.text.slice(0, lim.perTurn).trimEnd() + "…" : t.text }));
+  while (out.length && out.reduce((n, t) => n + t.content.length, 0) > lim.total) out = out.slice(1);
+  while (out.length && out[0]!.role === "assistant") out = out.slice(1);
+  return out;
+}
+/** "what about tomorrow" right after a calendar question becomes that calendar question for the new day. */
+export function calendarFollowUp(text: string, prevUser: string | undefined): string | null {
+  if (!prevUser || !parseCalendarQuery(prevUser)) return null;
+  const m = /^(?:and |ok(?:ay)? |so |hmm,? )?(?:what|how) about (today|tonight|tomorrow|this week|the week|this weekend|the weekend|(?:on )?(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday))\s*\??$/i.exec(text.trim().replace(/[.!]+$/, ""));
+  return m ? `what's on ${m[1]!.toLowerCase()}` : null;
+}
 export type Reply = { reply: string; emotion: "neutral" | "happy" | "sad"; intent: string; sessionId?: string; ideaId?: string | null; timings?: Record<string, number> };
 
 export function createExplorer(d: ExplorerDeps) {
@@ -451,12 +474,20 @@ export function createExplorer(d: ExplorerDeps) {
     return store.getSession(sess.id)!;
   }
 
-  async function handle(deviceId: string, text: string): Promise<Reply> {
+  /** [opts.sessionId]: the session the caller already resolved for this device (open, same device). Without it the
+   *  device's most recent open voice session is used, as before. */
+  async function handle(deviceId: string, text: string, opts: { sessionId?: string } = {}): Promise<Reply> {
     const t0 = now(); const timings: Record<string, number> = {};
-    let sess = store.activeForDevice(deviceId);
+    const pref = opts.sessionId ? store.getSession(opts.sessionId) : undefined;
+    let sess = pref && !pref.ended_at && pref.channel === "voice" && (!pref.device_id || pref.device_id === deviceId) ? pref : store.activeForDevice(deviceId);
     if (sess && now() - sess.last_activity_at > idleMs) { endSession(sess, "timeout"); sess = undefined; }
     const fast = timeFastPath(text, new Date(now()));
-    if (fast) { timings.total = now() - t0; return { reply: fast, emotion: "neutral", intent: "time", sessionId: sess?.id, ideaId: sess?.idea_id ?? null, timings }; }
+    if (fast) {
+      if (sess) { store.addTurn(sess.id, "user", text, "voice"); store.addTurn(sess.id, "assistant", fast, "voice"); }
+      timings.total = now() - t0; return { reply: fast, emotion: "neutral", intent: "time", sessionId: sess?.id, ideaId: sess?.idea_id ?? null, timings };
+    }
+    const prior = sess ? store.turns(sess.id) : [];
+    const followUp = calendarFollowUp(text, [...prior].reverse().find(t => t.role === "user")?.text);
     let intent = parseIntent(text);
     const pending: Pending | null = sess?.state ? JSON.parse(sess.state).pending ?? null : null;
     // Navigation turns (open/confirm/recap/close) are not stored: history keeps only the substance of the conversation.
@@ -468,7 +499,7 @@ export function createExplorer(d: ExplorerDeps) {
     { // tasks + calendar: deterministic, before the idea/skill flows (a pending idea/skill question wins only for yes/no)
       const tr = pending && (pending.kind === "save_idea" || pending.kind === "save_skill") && /^(yes|yeah|yep|sure|ok|okay|no|nope|nah|cancel)\b/i.test(text.trim()) ? null : tasks.handle("voice:" + deviceId, text, "voice");
       if (tr) return record(sess, { reply: tr.reply, emotion: tr.intent === "task_complete" ? "happy" : "neutral", intent: tr.intent });
-      const cr = await calendarTurn(text, calendar, new Date(now()));
+      const cr = await calendarTurn(followUp ?? text, calendar, new Date(now()));
       if (cr) return record(sess, { reply: cr.reply, emotion: "neutral", intent: cr.intent });
     }
 
@@ -568,7 +599,7 @@ export function createExplorer(d: ExplorerDeps) {
     if (!active) {
       if (intent.kind === "note" || intent.kind === "evaluation")
         return { reply: "Open an idea first. For example, say: let's talk about the habit tracker.", emotion: "neutral", intent: intent.kind, timings };
-      const t1 = now(); const reply = capReply(capGuard(honestyGuard(await d.generalAnswer(text), false, "I haven't saved anything. Say: add it as a skill, to create one.").text)); timings.llm = now() - t1;
+      const t1 = now(); const reply = capReply(capGuard(honestyGuard(await d.generalAnswer(text, voiceHistory(prior)), false, "I haven't saved anything. Say: add it as a skill, to create one.").text)); timings.llm = now() - t1;
       // General questions are kept in an idea-less voice session so "make this an idea" can use them.
       if (!sess) sess = store.startSession({ channel: "voice", deviceId });
       return record(sess, { reply, emotion: "neutral", intent: "general" });
@@ -587,9 +618,11 @@ export function createExplorer(d: ExplorerDeps) {
     if (intent.kind === "yes" || intent.kind === "no" || intent.kind === "pick") return record(active, { reply: "Okay.", emotion: "neutral", intent: intent.kind });
     // grounded question
     const q = intent.kind === "question" ? intent.text : text;
-    const t1 = now(); const ctx = await loadContext(ideaId, q); timings.context = now() - t1;
+    const t1 = now(); const ctx0 = await loadContext(ideaId, q); timings.context = now() - t1;
+    // This session's turns go in as chat history; the context keeps only earlier sessions' turns (no duplicates).
+    const ctx = { ...ctx0, recent: ctx0.recent.filter(t => t.session_id !== active.id) };
     const p = buildContext(ctx, q); const t2 = now();
-    const raw = await d.llm([{ role: "system", content: p.system + (sess ? honestyFacts(active.id) : "") }, { role: "user", content: p.user }], { numPredict: 150, temperature: 0.3 });
+    const raw = await d.llm([{ role: "system", content: p.system + (sess ? honestyFacts(active.id) : "") }, ...voiceHistory(store.turns(active.id)), { role: "user", content: p.user }], { numPredict: 150, temperature: 0.3 });
     timings.llm = now() - t2;
     const g0 = finishGrounded(raw, ctx.facts);
     const g = { ...g0, text: capReply(capGuard(honestyGuard(g0.text, false, "I haven't saved anything. Say: add it as a skill, to create one.").text)) };
