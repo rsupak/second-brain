@@ -64,15 +64,29 @@ export function capabilityGuard(reply: string): { text: string; replaced: boolea
 // ---------- honesty guard ----------
 const CLAIM = /\b(?:i(?:'m| am)(?: now| going to| currently)?|i(?:'ll| will)(?: also| now)?|i(?:'ve| have)(?: now| also)?|we(?:'re| are)(?: now)?|let me|i've gone ahead and)\s+(?:also\s+)?(?:be\s+)?(?:add(?:ing|ed)?|sav(?:e|ing|ed)|stor(?:e|ing|ed)|queu(?:e|ing|ed)|creat(?:e|ing|ed)|record(?:ing|ed)?|not(?:e|ing|ed)|captur(?:e|ing|ed)|remember(?:ing)?|ensur(?:e|ing) (?:that )?(?:api )?knowledge)\b/i;
 const YES_CLAIM = /^\s*yes\b[^.!?]*\b(add|sav|stor|queu|creat)/i;
+// Promises of later work (Dec 1: "I'll double-check that" then nothing happened for minutes). The assistant can't act
+// after it replies, so these are always false. Questions ("want me to look into it?") are offers, not promises: kept.
+const PROMISE = [
+  /\bi(?:'ll| will| am going to|'m going to|'m gonna)\s+(?:go\s+)?(?:double[- ]?check|re-?check|check|look|verify|confirm|find out|get back|dig|take a (?:closer )?look|pull|see what|circle back|follow up|keep an eye)/i,
+  /\blet me (?:just |quickly )?(?:double[- ]?check|re-?check|check|look|verify|confirm|find out|dig|pull|take a (?:closer )?look|see|think|get back)\b/i,
+  /\b(?:give me|gimme|just give me) (?:a |one |just a )?(?:sec|second|moment|minute|min|bit)\b/i,
+  /\b(?:hang on|hold on|one sec(?:ond)?|one moment|bear with me|just a (?:sec|second|moment|minute))\b/i,
+  /\bi(?:'m| am) (?:on it|on that|working on it|looking (?:into|at) it|(?:double[- ]?|re-?)?checking(?: (?:on )?(?:that|it|now|again))?)\b/i,
+];
+export const PROMISE_FALLBACK = "I can't go check on my own after I answer, so ask me again, like: what's on Thursday.";
+export const isPromise = (sentence: string) => !/\?\s*$/.test(sentence) && PROMISE.some(r => r.test(sentence));
 /** Removes sentences claiming an action that did not happen this turn; appends an honest note. */
 export function honestyGuard(reply: string, performed: boolean, hint: string): { text: string; removed: string[] } {
   if (performed) return { text: reply, removed: [] };
-  const removed: string[] = []; const out: string[] = [];
+  const removed: string[] = []; const out: string[] = []; let claimed = false;
   for (const para of reply.split(/\n{2,}/)) {
-    const keep = (para.match(/[^.!?]+[.!?]*/g) ?? [para]).filter(s => { const bad = CLAIM.test(s) || YES_CLAIM.test(s); if (bad) removed.push(s.trim()); return !bad; });
+    const keep = (para.match(/[^.!?]+[.!?]*/g) ?? [para]).filter(s => {
+      const promise = isPromise(s); const bad = !promise && (CLAIM.test(s) || YES_CLAIM.test(s));
+      if (bad) claimed = true; if (bad || promise) removed.push(s.trim()); return !(bad || promise);
+    });
     const p = keep.join("").trim(); if (p) out.push(p);
   }
   if (!removed.length) return { text: reply, removed };
-  out.push(hint);
+  if (claimed) out.push(hint); else if (!out.length) out.push(PROMISE_FALLBACK); // a dropped promise alone needs no "nothing saved" hint
   return { text: out.join("\n\n").replace(/^From your research:\s*$/m, "").trim(), removed };
 }
