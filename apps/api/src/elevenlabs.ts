@@ -1,6 +1,7 @@
 // Small ElevenLabs TTS client. The API key is read at call time and is never logged or included in thrown errors.
 export const DEFAULT_VOICE_ID = "cgSgspJ2msm6clMCkdW9"; // Jessica
-export const DEFAULT_MODEL_ID = "eleven_v4";
+/** Phone voice default: Flash is ElevenLabs' lowest-latency model. eleven_v4 stays available via PHONE_TTS_MODEL or ELEVENLABS_MODEL. */
+export const DEFAULT_MODEL_ID = "eleven_flash_v2_5";
 export const FALLBACK_MODELS = ["eleven_multilingual_v2", "eleven_turbo_v2_5"] as const;
 export const DEFAULT_OUTPUT_FORMAT = "mp3_44100_128";
 export const TTS_URL_BASE = "https://api.elevenlabs.io/v1/text-to-speech";
@@ -57,12 +58,12 @@ function isModelRejection(status: number, body: string): boolean {
 export function createElevenLabsClient(opts: ElevenLabsClientOptions = {}) {
   const fetchFn = opts.fetch ?? globalThis.fetch.bind(globalThis);
   const voiceId = () => opts.voiceId ?? process.env.ELEVENLABS_VOICE_ID ?? DEFAULT_VOICE_ID;
-  const preferredModel = () => opts.modelId ?? process.env.ELEVENLABS_MODEL ?? DEFAULT_MODEL_ID;
+  const preferredModel = () => opts.modelId ?? (process.env.PHONE_TTS_MODEL?.trim() || process.env.ELEVENLABS_MODEL?.trim() || DEFAULT_MODEL_ID);
   const outputFormat = () => opts.outputFormat ?? process.env.ELEVENLABS_OUTPUT_FORMAT ?? DEFAULT_OUTPUT_FORMAT;
 
-  async function tryModel(apiKey: string, text: string, model: string): Promise<{ ok: true; audio: Buffer } | { ok: false; status: number; body: string }> {
+  async function request(apiKey: string, text: string, model: string): Promise<Response> {
     const url = `${TTS_URL_BASE}/${encodeURIComponent(voiceId())}/stream?output_format=${encodeURIComponent(outputFormat())}`;
-    const res = await fetchFn(url, {
+    return fetchFn(url, {
       method: "POST",
       headers: {
         "xi-api-key": apiKey,
@@ -71,6 +72,10 @@ export function createElevenLabsClient(opts: ElevenLabsClientOptions = {}) {
       },
       body: JSON.stringify({ text, model_id: model }),
     });
+  }
+
+  async function tryModel(apiKey: string, text: string, model: string): Promise<{ ok: true; audio: Buffer } | { ok: false; status: number; body: string }> {
+    const res = await request(apiKey, text, model);
     const buf = Buffer.from(await res.arrayBuffer());
     if (res.ok) return { ok: true, audio: buf };
     const body = redactSecrets(buf.toString("utf8"), apiKey);
@@ -98,6 +103,29 @@ export function createElevenLabsClient(opts: ElevenLabsClientOptions = {}) {
           continue;
         }
         throw new TtsVendorError(result.status, vendorMessage(result.status, result.body), model);
+      }
+      throw new TtsVendorError(lastReject?.status ?? 502, "Text-to-speech failed", preferred);
+    },
+    /** Like speak(), but returns the vendor's audio stream as soon as its headers say OK (same model fallback). */
+    async speakStream(text: string): Promise<{ stream: ReadableStream<Uint8Array>; model: string }> {
+      const apiKey = readKey(opts.getApiKey);
+      if (!apiKey) throw new TtsConfigError("ElevenLabs API key is not configured");
+      const preferred = preferredModel();
+      const models = [preferred, ...FALLBACK_MODELS.filter((m) => m !== preferred)];
+      let lastReject: { status: number } | undefined;
+      for (const model of models) {
+        const res = await request(apiKey, text, model);
+        if (res.ok && res.body) {
+          opts.log?.("tts model used", { model, fallback: model !== preferred, streamed: true });
+          return { stream: res.body, model };
+        }
+        const body = redactSecrets(Buffer.from(await res.arrayBuffer()).toString("utf8"), apiKey);
+        if (isModelRejection(res.status, body) && model !== models[models.length - 1]) {
+          lastReject = { status: res.status };
+          opts.log?.("tts model rejected, trying fallback", { model, status: res.status });
+          continue;
+        }
+        throw new TtsVendorError(res.status, vendorMessage(res.status, body), model);
       }
       throw new TtsVendorError(lastReject?.status ?? 502, "Text-to-speech failed", preferred);
     },

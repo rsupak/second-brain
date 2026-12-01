@@ -45,7 +45,8 @@ const log = (msg: string, fields?: Record<string, unknown>) => {
 
 type FetchCall = { url: string; model: string; hasKeyHeader: boolean };
 let calls: FetchCall[] = [];
-let fetchMode: "ok" | "reject-preferred" | "fail" = "ok";
+let fetchMode: "ok" | "reject-preferred" | "fail" | "chunks" | "break" = "ok";
+const PREFERRED = "eleven_flash_v2_5";
 const AUDIO = Buffer.from("ID3FAKE-MP3-AUDIO-BYTES");
 
 const stubFetch = async (input: string | URL | Request, init?: RequestInit) => {
@@ -64,8 +65,21 @@ const stubFetch = async (input: string | URL | Request, init?: RequestInit) => {
       headers: { "content-type": "application/json" },
     });
   }
-  if (fetchMode === "reject-preferred" && model === "eleven_v4") {
-    return new Response(JSON.stringify({ detail: { status: "invalid_model", message: "model_id eleven_v4 is not supported" } }), {
+  if (fetchMode === "chunks" || fetchMode === "break") {
+    const mode = fetchMode;
+    const stream = new ReadableStream<Uint8Array>({
+      async start(c) {
+        c.enqueue(new Uint8Array(Buffer.from("ID3PART1-")));
+        await new Promise(r => setTimeout(r, 30));
+        if (mode === "break") { c.error(new Error("vendor connection reset")); return; }
+        c.enqueue(new Uint8Array(Buffer.from("PART2")));
+        c.close();
+      },
+    });
+    return new Response(stream, { status: 200, headers: { "content-type": "audio/mpeg" } });
+  }
+  if (fetchMode === "reject-preferred" && model === PREFERRED) {
+    return new Response(JSON.stringify({ detail: { status: "invalid_model", message: `model_id ${PREFERRED} is not supported` } }), {
       status: 400,
       headers: { "content-type": "application/json" },
     });
@@ -132,7 +146,7 @@ const ok = await app.inject({
 });
 check("POST /voice/tts 200 streams audio/mpeg", ok.statusCode === 200 && String(ok.headers["content-type"]).includes("audio/mpeg"), ok.statusCode);
 check("200 body is the vendor audio bytes", Buffer.from(ok.rawPayload).equals(AUDIO));
-check("200 reports the model and a cache miss", ok.headers["x-tts-model"] === "eleven_v4" && ok.headers["x-tts-cache"] === "miss", { model: ok.headers["x-tts-model"], cache: ok.headers["x-tts-cache"] });
+check("200 reports the model (Flash by default), a cache miss and a streamed reply", ok.headers["x-tts-model"] === PREFERRED && ok.headers["x-tts-cache"] === "miss" && ok.headers["x-tts-stream"] === "1", { model: ok.headers["x-tts-model"], cache: ok.headers["x-tts-cache"] });
 check("vendor was called once", calls.length === 1, calls.length);
 check("vendor URL is the stream endpoint", /\/v1\/text-to-speech\/cgSgspJ2msm6clMCkdW9\/stream/.test(calls[0]?.url ?? "") && /output_format=mp3_44100_128/.test(calls[0]?.url ?? ""));
 check("responses and captured logs do not contain the key", !leaked(ok.body) && !logs.some(leaked) && !leaked(JSON.stringify(ok.headers)));
@@ -166,9 +180,40 @@ const client = createElevenLabsClient({
 });
 const spoken = await client.speak("Fallback please.");
 check("client falls back when the preferred model is rejected", spoken.model === "eleven_multilingual_v2" && spoken.audio.equals(AUDIO), spoken.model);
-check("fallback tried eleven_v4 then eleven_multilingual_v2", calls.map((c) => c.model).join(",") === "eleven_v4,eleven_multilingual_v2", calls.map((c) => c.model).join(","));
+check("fallback tried the Flash default then eleven_multilingual_v2", calls.map((c) => c.model).join(",") === `${PREFERRED},eleven_multilingual_v2`, calls.map((c) => c.model).join(","));
 check("fallback logs which model was used and do not leak the key", fallbackLogs.some((l) => l.includes("eleven_multilingual_v2")) && !fallbackLogs.some(leaked));
 fetchMode = "ok";
+
+// streamed fallback through the route
+fetchMode = "reject-preferred"; calls = [];
+const sfb = await app.inject({ method: "POST", url: "/voice/tts", remoteAddress: remote, headers: auth, payload: { text: "Streamed fallback please." } });
+check("streamed path also falls back when the preferred model is rejected", sfb.statusCode === 200 && sfb.headers["x-tts-model"] === "eleven_multilingual_v2" && Buffer.from(sfb.rawPayload).equals(AUDIO), { code: sfb.statusCode, model: sfb.headers["x-tts-model"] });
+fetchMode = "ok";
+
+// streaming: chunks pass through; cached only when the stream completes
+const { readdirSync } = await import("node:fs");
+const cacheCount = () => readdirSync(cacheDir).length;
+fetchMode = "chunks"; calls = [];
+let c0 = cacheCount();
+const st = await app.inject({ method: "POST", url: "/voice/tts", remoteAddress: remote, headers: auth, payload: { text: "Chunked audio please." } });
+check("streamed reply passes every vendor chunk through in order", st.statusCode === 200 && Buffer.from(st.rawPayload).toString() === "ID3PART1-PART2", Buffer.from(st.rawPayload).toString());
+check("a completed stream is cached once it ends", cacheCount() === c0 + 1, { before: c0, after: cacheCount() });
+fetchMode = "break"; calls = [];
+c0 = cacheCount();
+const br = await app.inject({ method: "POST", url: "/voice/tts", remoteAddress: remote, headers: auth, payload: { text: "Broken stream please." } }).catch((e: Error) => ({ statusCode: -1, rawPayload: Buffer.alloc(0), err: e.message } as any));
+check("a stream that breaks midway is never cached", cacheCount() === c0, { code: br.statusCode, cache: cacheCount() - c0 });
+fetchMode = "ok";
+
+// buffered mode and model override still work
+process.env.TTS_STREAM = "0"; calls = [];
+const buf = await app.inject({ method: "POST", url: "/voice/tts", remoteAddress: remote, headers: auth, payload: { text: "Buffered please." } });
+check("TTS_STREAM=0 buffers as before", buf.statusCode === 200 && !buf.headers["x-tts-stream"] && Buffer.from(buf.rawPayload).equals(AUDIO), buf.statusCode);
+delete process.env.TTS_STREAM;
+process.env.PHONE_TTS_MODEL = "eleven_v4"; calls = [];
+const v4 = await app.inject({ method: "POST", url: "/voice/tts", remoteAddress: remote, headers: auth, payload: { text: "Use version four please." } });
+check("PHONE_TTS_MODEL=eleven_v4 brings back the v4 model", v4.statusCode === 200 && calls[0]?.model === "eleven_v4" && v4.headers["x-tts-model"] === "eleven_v4", calls.map(c => c.model));
+delete process.env.PHONE_TTS_MODEL;
+check("the voice is still Jessica", /\/v1\/text-to-speech\/cgSgspJ2msm6clMCkdW9\/stream/.test(calls[0]?.url ?? ""));
 
 resetTts({
   fetch: stubFetch,

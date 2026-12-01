@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, readFile, writeFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import {
   createElevenLabsClient,
   redactSecrets,
@@ -119,6 +119,34 @@ export async function ttsRoutes(app: FastifyInstance) {
       return reply.code(503).send({ error: "Voice unavailable: server has no ElevenLabs key" });
     }
 
+    // Streamed by default: audio is passed through as ElevenLabs sends it (the phone app already reads the whole
+    // body, so no app change is needed). The cache is written only when the stream completes. TTS_STREAM=0 buffers.
+    if (process.env.TTS_STREAM !== "0") {
+      try {
+        const result = await client.speakStream(parsed.data.text);
+        const chunks: Buffer[] = [];
+        const tee = new Transform({
+          transform(chunk, _enc, cb) { chunks.push(Buffer.from(chunk)); cb(null, chunk); },
+          flush(cb) {
+            const audio = Buffer.concat(chunks);
+            if (!audio.length) return cb();
+            const writes = [writeCache(dir, key, audio)];
+            if (result.model !== preferred) writes.push(writeCache(dir, cacheKey(voice, result.model, parsed.data.text), audio));
+            Promise.all(writes).then(() => cb(), () => cb()); // a cache write failure never breaks playback
+          },
+        });
+        const src = Readable.fromWeb(result.stream as any);
+        src.on("error", (e) => { request.log.warn({ err: redactSecrets(String((e as Error)?.message ?? e), getApiKey()) }, "tts stream error"); tee.destroy(e as Error); });
+        tee.on("close", () => { if (!src.readableEnded) src.destroy(); }); // client went away: stop reading the vendor
+        reply.header("x-tts-cache", "miss");
+        reply.header("x-tts-model", result.model);
+        reply.header("x-tts-stream", "1");
+        return reply.type("audio/mpeg").send(src.pipe(tee));
+      } catch (err) {
+        return ttsError(err);
+      }
+    }
+
     try {
       const result = await client.speak(parsed.data.text);
       // Store under the preferred-model key so a fallback still serves later requests without a vendor call.
@@ -128,6 +156,10 @@ export async function ttsRoutes(app: FastifyInstance) {
       reply.header("x-tts-model", result.model);
       return reply.type("audio/mpeg").send(Readable.from(result.audio));
     } catch (err) {
+      return ttsError(err);
+    }
+
+    function ttsError(err: unknown) {
       const keyForRedact = getApiKey();
       if (err instanceof TtsConfigError) {
         return reply.code(503).send({ error: "Voice unavailable: server has no ElevenLabs key" });
