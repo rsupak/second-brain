@@ -92,6 +92,31 @@ check("POST /ideas does not write idea_sources", counts().sources === c1.sources
 res = await app.inject({ method: "GET", url: "/ideas" });
 check("GET /ideas lists the bot idea with origin grok-bot", res.statusCode === 200 && res.json().some((i: any) => i.id === made.idea.id && i.origin === "grok-bot"));
 
+// ---------- M2: GET /ideas/intake/recent (read-only phone card feed) ----------
+const before2 = counts();
+res = await app.inject({ method: "GET", url: "/ideas/intake/recent" });
+let feed = res.json(); let mine = feed.ideas?.find((x: any) => x.id === made.idea.id);
+check("recent: 200, includes the bot idea with source and pending stages", res.statusCode === 200 && !!mine && mine.sourceBot === "bailey" && mine.conversationRef === "test-conv-1" && mine.expansion.status === "pending" && mine.expansion.childCount === 0 && mine.evaluation.status === "pending" && mine.evaluation.score === null && mine.research.status === "pending" && mine.ready === false, mine);
+check("recent: plain POST /ideas ideas are not in the bot feed", !feed.ideas.some((x: any) => x.id === plain.idea.id) && feed.count === feed.ideas.length);
+check("recent: no-store cache header", res.headers["cache-control"] === "no-store");
+for (const q of ["limit=0", "limit=51", "sinceHours=0", "bogus=1"]) {
+  res = await app.inject({ method: "GET", url: `/ideas/intake/recent?${q}` });
+  check(`recent: 400 on ${q}`, res.statusCode === 400, res.statusCode);
+}
+res = await app.inject({ method: "GET", url: "/ideas/intake/recent", remoteAddress: "100.64.1.2" });
+check("recent: tailnet without a device token is 401", res.statusCode === 401, res.statusCode);
+res = await app.inject({ method: "GET", url: "/ideas/intake/recent?limit=1&sinceHours=1" });
+check("recent: limit and sinceHours honoured (newest first)", res.statusCode === 200 && res.json().ideas.length === 1 && res.json().ideas[0].id === made.idea.id);
+// simulate the local workers finishing (on this copy only): expansion completed with a child, evaluation stored, one finding
+db.prepare(`UPDATE jobs SET status='completed' WHERE id = ?`).run(made.jobId);
+db.prepare(`INSERT INTO ideas (id, parent_id, title, content, origin, depth) VALUES ('test-child-1', ?, 'TEST child', 'c', 'ai', 1)`).run(made.idea.id);
+db.prepare(`INSERT INTO idea_evaluations (idea_id, feasibility, cost, relevance, novelty, summary, requirements, limitations, claims) VALUES (?, 4, 2, 5, 3, 'TEST summary', '[]', '[]', '[]')`).run(made.idea.id);
+db.prepare(`UPDATE evaluation_jobs SET status='completed' WHERE id = ?`).run(made.evaluationJobId);
+res = await app.inject({ method: "GET", url: "/ideas/intake/recent" });
+mine = res.json().ideas.find((x: any) => x.id === made.idea.id);
+check("recent: after workers finish -> ready, childCount 1, score = f+r+n-c = 10, summary shown", mine?.ready === true && mine.expansion.status === "completed" && mine.expansion.childCount === 1 && mine.evaluation.score === 10 && mine.evaluation.summary === "TEST summary", mine);
+check("recent: reading the feed changed nothing", counts().sources === before2.sources && counts().evals === before2.evals);
+
 check("memories count unchanged", one(`SELECT count(*) FROM memories`) === memoriesBefore);
 check("no other table's schema changed by the server", otherTables() === othersAfterMigrate && tableSql("idea_sources") === srcSql);
 

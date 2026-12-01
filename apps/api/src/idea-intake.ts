@@ -80,6 +80,47 @@ const view = (s: IdeaSource) => ({
   jobs: { expansion: s.expansion_job_id, evaluation: s.evaluation_job_id, research: s.research_job_id },
 });
 
+export type RecentBotIdea = {
+  id: string; title: string; content: string; createdAt: string; sourceBot: string; conversationRef: string | null; capturedAt: number;
+  expansion: { status: string | null; childCount: number };
+  evaluation: { status: string | null; score: number | null; summary: string | null };
+  research: { status: string | null; findings: number };
+  ready: boolean;
+};
+
+/** Read-only: newest bot-sent ideas with the state of their local expansion, scoring and research (for the phone card, M2). */
+export function recentBotIdeas(db: Database.Database, opts: { limit?: number; sinceMs?: number | null } = {}): RecentBotIdea[] {
+  ensureIdeaSourceTables(db);
+  const limit = Math.max(1, Math.min(50, opts.limit ?? 10));
+  const has = (t: string) => !!db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(t);
+  const hasEval = has("idea_evaluations"), hasEvalJobs = has("evaluation_jobs"), hasFindings = has("research_findings");
+  const rows = db.prepare(`SELECT s.*, i.title, i.content, i.created_at AS idea_created FROM idea_sources s JOIN ideas i ON i.id = s.idea_id
+    WHERE s.captured_at >= ? ORDER BY s.captured_at DESC, s.rowid DESC LIMIT ?`).all(opts.sinceMs ?? 0, limit) as (IdeaSource & { title: string; content: string; idea_created: string })[];
+  const jobStatus = db.prepare(`SELECT status FROM jobs WHERE id = ?`).pluck();
+  const children = db.prepare(`SELECT count(*) FROM ideas WHERE parent_id = ?`).pluck();
+  const evalRow = hasEval ? db.prepare(`SELECT feasibility, cost, relevance, novelty, summary FROM idea_evaluations WHERE idea_id = ?`) : null;
+  const evalJob = hasEvalJobs ? db.prepare(`SELECT status FROM evaluation_jobs WHERE idea_id = ?`).pluck() : null;
+  const findings = hasFindings ? db.prepare(`SELECT count(*) FROM research_findings WHERE idea_id = ?`).pluck() : null;
+  return rows.map(r => {
+    const ev = evalRow?.get(r.idea_id) as { feasibility: number; cost: number; relevance: number; novelty: number; summary: string } | undefined;
+    const expansionStatus = r.expansion_job_id ? ((jobStatus.get(r.expansion_job_id) as string | undefined) ?? null) : null;
+    const evaluationStatus = ev ? "completed" : ((evalJob?.get(r.idea_id) as string | undefined) ?? null);
+    return {
+      id: r.idea_id, title: r.title, content: r.content, createdAt: r.idea_created, sourceBot: r.source_bot, conversationRef: r.conversation_ref, capturedAt: r.captured_at,
+      expansion: { status: expansionStatus, childCount: children.get(r.idea_id) as number },
+      // Same ordering as /evaluations: feasibility + relevance + novelty - cost.
+      evaluation: { status: evaluationStatus, score: ev ? ev.feasibility + ev.relevance + ev.novelty - ev.cost : null, summary: ev?.summary ?? null },
+      research: { status: r.research_job_id ? ((jobStatus.get(r.research_job_id) as string | undefined) ?? null) : null, findings: (findings?.get(r.idea_id) as number | undefined) ?? 0 },
+      ready: expansionStatus === "completed" && evaluationStatus === "completed",
+    };
+  });
+}
+
+const RecentQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(50).default(10),
+  sinceHours: z.coerce.number().int().min(1).max(24 * 90).optional(),
+}).strict();
+
 // POST /ideas/intake. Same guards as every route (cross-site guard + device token for non-loopback callers).
 export async function ideaIntakeRoutes(app: FastifyInstance, opts: IntakeDeps) {
   const sources = createIdeaSourceStore(opts.db);
@@ -106,5 +147,14 @@ export async function ideaIntakeRoutes(app: FastifyInstance, opts: IntakeDeps) {
       created: true, idea: made.idea, jobId: made.jobId, evaluationJobId: made.evaluationJobId ?? null, researchJobId: made.researchJobId ?? null,
       source: view(sources.get(b.data.externalKey)!),
     });
+  });
+  // GET /ideas/intake/recent?limit=10&sinceHours=24 (read-only; phone "From your bots" card).
+  app.get("/ideas/intake/recent", async (req, reply) => {
+    const q = RecentQuery.safeParse(req.query ?? {});
+    if (!q.success) return reply.code(400).send({ error: "Invalid request" });
+    reply.header("cache-control", "no-store");
+    const sinceMs = q.data.sinceHours ? Date.now() - q.data.sinceHours * 3_600_000 : null;
+    const ideas = recentBotIdeas(opts.db, { limit: q.data.limit, sinceMs });
+    return { count: ideas.length, ideas };
   });
 }
