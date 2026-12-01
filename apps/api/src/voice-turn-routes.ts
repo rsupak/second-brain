@@ -12,6 +12,7 @@ import { createSkillStore, ActiveDeepDiveError, SkillExistsError, NotFoundError 
 import { createTopicSkillStore } from "./topic-skills.js";
 import { CHAT_MODEL } from "./chat-routes.js";
 import { PERSONA_SYSTEM, personaFastReply, polishSpoken, wantsDetail } from "./persona.js";
+import { detectBotVoiceIntent, answerBotVoice } from "./bot-voice.js";
 
 /** Bailey's phone persona (defined in persona.ts). */
 export const JARVIS_SPOKEN_SYSTEM = PERSONA_SYSTEM;
@@ -122,6 +123,17 @@ export async function voiceTurnRoutes(
       store.addTurn(sid, "user", parsed.data.text, "voice");
       store.addTurn(sid, "assistant", fast, "voice");
       return { sessionId: sid, reply: fast };
+    }
+
+    // Bot integration questions/commands (promote idea, Company Man's review, bot ideas, project context, briefing):
+    // answered from the Second Brain's own data, no model call.
+    const botIntent = detectBotVoiceIntent(parsed.data.text);
+    const botAnswer = botIntent ? answerBotVoice(db, botIntent, runtime.now ? { now: runtime.now() } : {}) : null;
+    if (botAnswer) {
+      const sid = parsed.data.sessionId ?? store.startSession({ channel: "voice", deviceId }).id;
+      store.addTurn(sid, "user", parsed.data.text, "voice");
+      store.addTurn(sid, "assistant", botAnswer, "voice");
+      return { sessionId: sid, reply: botAnswer };
     }
 
     const createIdea = runtime.createIdea ?? opts.createIdea;
