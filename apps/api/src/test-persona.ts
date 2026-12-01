@@ -18,7 +18,8 @@ check("prompt: name only now and then, never sir", /his name only now and then/.
 check("prompt: bans stock phrases", /very well, how may I assist you, or is there anything else/.test(PERSONA_SYSTEM));
 check("prompt: ask back only when needed; follow the conversation", /Only ask a question back when you really need/.test(PERSONA_SYSTEM) && /the second one mean what was just talked about/.test(PERSONA_SYSTEM));
 check("prompt forbids markdown/lists/emoji", /no markdown, lists, headings, emoji/.test(PERSONA_SYSTEM));
-check("prompt forbids invented facts and asks for plain can't/don't-know", /Never invent facts/.test(PERSONA_SYSTEM) && /I can't reach Grok Bot from here yet\./.test(PERSONA_SYSTEM));
+check("prompt: general know-how answered from common knowledge; never invent Richard's data or capabilities", /answer from common knowledge/.test(PERSONA_SYSTEM) && /Never invent facts about Richard's own life or data/.test(PERSONA_SYSTEM) && /never invent capabilities/.test(PERSONA_SYSTEM) && /I can't reach Grok Bot from here yet\./.test(PERSONA_SYSTEM));
+check("cleanup: '4 p. m.' becomes '4 p.m.'", cleanSpoken("Jules' shift is at 4 p. m.") === "Jules' shift is at 4 p.m.", cleanSpoken("Jules' shift is at 4 p. m."));
 check("prompt keeps ask-before-acting and no false action claims", /Ask before acting/.test(PERSONA_SYSTEM) && /Never claim you have performed an action/.test(PERSONA_SYSTEM));
 
 // sir is dropped, not turned into Richard
