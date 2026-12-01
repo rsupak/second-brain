@@ -16,3 +16,11 @@ The server side for these is on branch bot-ideas-next. No APK has been built or 
    only needs the existing approvals tap in Needs you.
 
 Install rule when built: `adb install -r` or sideload and tap Update; never uninstall (keeps pairing).
+
+## Added with company-man (logged, not built)
+6. Promote by tap: a "Promote to project" button on an idea card calls `POST /ideas/:id/promote` `{"via":"phone"}`.
+   Safe to tap twice (returns the same promotion).
+7. Status suggestions in "Needs you": list `GET /projects/status-suggestions` and offer Approve / Reject
+   (`POST /projects/status-suggestions/:id/approve|reject`); show the 409 "status changed since" message as is.
+8. Voice needs no app change: promote, Company Man's review, bot ideas, "where was I on X" and "brief me" are answered
+   by the server in `/voice/turn`.

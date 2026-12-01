@@ -1,52 +1,53 @@
-# Company Man review and promote-idea flow (design only; not built)
+# Company Man review and promote-idea flow (built on branch company-man)
 
-Richard (2026-11-30): Company Man is subordinate to Bailey. Bailey sends ideas to Company Man to review them like a CEO.
-Richard can promote a Second Brain idea to a team project by telling Bailey; she sends it through Company Man as a fully
-formed project for the development team, tracked in the Command Center.
+Richard (2026-11-30 / 2026-12-01): Company Man is subordinate to Bailey and reviews ideas like a CEO. Richard promotes an
+idea to a team project by phone tap or voice; it goes through Company Man as a project brief and is tracked in the
+Command Center. Bots only suggest project status changes; Richard approves. Bots working on a project may run Mac
+commands when the project needs it (so Company Man calls these loopback routes on the Mac mini).
 
-## Open question first: the Bailey -> Company Man channel
-Not verified yet. Grok Bot agents can read another of the owner's agents' transcripts (ReadTranscript/SearchTranscripts
-with that agent's id), but no tool seen so far sends a message from one bot to another. Options to verify with Richard:
-a Grok Bot group chat both bots are in, a routine on Company Man with a webhook trigger, or Richard forwarding.
-Everything below works with any of these; the Second Brain side does not depend on the choice.
+## Routes (same guards as every route: loopback, or a device token over the tailnet)
+Review
+- `GET /reviews/queue?limit=5`: top-level ideas (Richard's or from bots) that are expanded and scored, not yet reviewed
+  or promoted, newest first, each as a review packet.
+- `GET /ideas/:id/review-packet`: idea, expansion children, evaluation (score = feasibility + relevance + novelty - cost,
+  summary, requirements, limitations), up to 8 research findings, reviews, promotion.
+- `POST /ideas/:id/reviews` `{reviewer, verdict: go|hold|drop, score?: 0-10, priority?: P1|P2|P3, notes, risks?,
+  firstMilestone?, externalKey}`: 201 new, 200 repeat key (original kept), 409 key used for another idea, 404 unknown idea.
+- `GET /ideas/:id/reviews`.
 
-## Stage A: idea review by Company Man
-1. Bailey picks ideas that are `ready` from `GET /ideas/intake/recent` (or any idea id) and builds a review packet from
-   existing read-only routes: `GET /ideas/:id/tree` (expansion children), `GET /evaluations` (score, summary,
-   requirements, limitations), `GET /ideas/:id/research` (verified findings).
-2. Bailey sends the packet to Company Man. He returns: verdict (go / hold / drop), priority (P1-P3), a short CEO note,
-   risks, and the first milestone.
-3. Bailey records it: `POST /ideas/:id/reviews` (new, idempotent by externalKey) into a new table `idea_reviews`
-   (idea_id, reviewer, verdict CHECK go|hold|drop, priority, note, risks, external_key UNIQUE, created_at). Additive, iff missing.
-4. Shown on the dashboard idea page and in `/briefing/on-track` ("Company Man says go on X").
+Promote
+- `POST /ideas/:id/promote` `{via: phone|voice|chat|bot, requestedBy?: "richard", projectId?, projectName?, externalKey?}`:
+  one promotion per idea. In one transaction: uses `projectId`, else the project the idea is already linked to, else an
+  existing project with `projectName` (or the idea's title) by case-insensitive name, else creates a `planned` project
+  (description = idea + latest Company Man note); sets `ideas.project_id` only where NULL; adds an open task
+  "Project brief for <project> (Company Man)" (source `promote`). 201 new; 200 with the existing promotion if the idea
+  was already promoted (any key or channel); 409 for a child idea or a key used for another idea; 404 unknown idea/project.
+- `GET /promotions?needsBrief=1`: promotions whose brief task is still open (Company Man's to-do list).
 
-## Stage B: promote an idea to a team project
-1. Richard tells Bailey, by voice or chat: "promote <idea> to a project". Bailey resolves the idea (title search via
-   `GET /ideas`) and reads it back for confirmation.
-2. Optional safety gate (reuses the bot-inbox approvals queue): Bailey posts an approval "Promote <idea> to a project?"
-   (kind other, externalKey promote:<ideaId>); Richard taps Approve in Needs you. Recording a decision executes nothing;
-   Bailey polls `GET /approvals/:id` and continues only on `approved`.
-3. `POST /ideas/:id/promote` (new, idempotent by externalKey) does, in one transaction:
-   - creates a project through the existing project store (`projects` table, status `planned`, description from the idea),
-     or links to an existing project named in the request;
-   - sets `ideas.project_id` (existing column, currently unused by bot ideas) only where it is NULL, so a link is never overwritten;
-   - adds a task through the existing task store (`tasks`, source `promote`): "Company Man: project brief for <name>";
-   - records the promotion row in a new `idea_promotions` table (idea_id UNIQUE, project_id, requested_by, external_key, created_at).
-4. Bailey sends the idea, review and research to Company Man; he returns a project brief (goal, scope, milestones,
-   team roles, risks, first next step). Bailey logs it with the existing M3 route `POST /projects/updates`
-   (summary = brief, status = planned/active, nextStep, waitingOn) and marks the brief task done via `PATCH /tasks/:id`.
-5. Tracking: the Command Center already lists projects with status, next step, idea count and activity (`GET /projects`,
-   `GET /command-center`); `GET /projects/context` gives the brief and later updates; `/briefing/on-track` flags it when it stalls.
+Status suggestions (bots suggest, Richard decides)
+- `POST /projects/updates` with a `status` that differs from the project's current status now also creates a pending
+  suggestion (key `<update key>#status`). The project row is never changed by a bot.
+- `GET /projects/status-suggestions?status=pending|approved|rejected|all`
+- `POST /projects/status-suggestions/:id/approve` applies it only if still pending AND the project's status is still
+  what it was when suggested (409 stale otherwise; Richard's newer change is kept). `.../reject` records the rejection.
 
-## Reuse summary
-- Existing tables: `ideas` (project_id), `projects`, `tasks`, `idea_evaluations`, `research_findings`, `approvals` (bot-inbox branch).
-- Existing routes: `GET /ideas`, `GET /ideas/:id/tree`, `GET /evaluations`, `GET /ideas/:id/research`, `GET /projects`,
-  `PATCH /tasks/:id`, `GET /command-center`, `/approvals` (bot-inbox).
-- From bot-ideas: `idea_sources`, `GET /ideas/intake/recent`, `project_updates`, `POST /projects/updates`,
-  `GET /projects/context`, `GET /briefing/on-track`.
-- New, small, additive: `idea_reviews` + `POST /ideas/:id/reviews`; `idea_promotions` + `POST /ideas/:id/promote`.
+Voice (server-side in `POST /voice/turn`, no model call, no APK change)
+- "promote the idea X" / "promote X to a project": promotes when the name matches one idea clearly; asks "which one?"
+  when ambiguous and does nothing; says so when not found.
+- "what did Company Man think of X", "what came in from my bots", "where was I on <project>", "brief me".
 
-## Decisions for Richard
-1. How Bailey reaches Company Man (group chat, webhook routine, or forwarding).
-2. Whether promotion needs the phone approval tap (recommended) or Bailey's spoken read-back is enough.
-3. Which development team receives the brief, and where (Command Center only, or also GitHub issues / Slack).
+Briefing: `GET /briefing/on-track` now also lists pending status suggestions, promotions awaiting a brief, and reviews
+from the last day.
+
+## Company Man's loop
+1. `GET /reviews/queue` -> review each packet -> `POST /ideas/:id/reviews`.
+2. `GET /promotions?needsBrief=1` -> write the brief -> `POST /projects/updates` (summary = brief, nextStep, waitingOn,
+   optional status = a suggestion only) -> `PATCH /tasks/<briefTask.id>` `{"status":"done"}`.
+
+## Tables (additive, created iff missing; `migrate-company-man.ts`)
+`idea_reviews`, `idea_promotions` (idea_id primary key = one per idea), `project_status_suggestions`.
+Reused: `ideas.project_id`, `projects`, `tasks`, `idea_evaluations`, `research_findings`, `jobs`, `project_updates`.
+
+## Still open
+How Bailey hands a request to Company Man (group chat, webhook routine, or Richard forwarding). The server does not
+depend on it: Company Man can simply poll the queue and `/promotions?needsBrief=1`.
