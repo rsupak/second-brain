@@ -1,4 +1,4 @@
-// M3 approvals queue: additive idempotent schema, conditional decisions (pending only), routes, auth, dashboard wiring.
+// M3 approvals queue (+ bot inbox external_key): additive idempotent schema, conditional decisions (pending only), routes, auth, dashboard wiring.
 // Runs on a BRAIN_DB copy; never writes the live DB; no network, no models, nothing is executed.
 // Usage: sqlite3 data/brain.sqlite ".backup /tmp/brain-approvals.sqlite" && BRAIN_DB=/tmp/brain-approvals.sqlite SECOND_BRAIN_NO_LISTEN=1 npx tsx apps/api/src/test-approvals.ts
 import "dotenv/config";
@@ -29,6 +29,26 @@ const rowsBefore = A.approvalState(db).rows;
 check("index approvals_status_created exists", !!db.prepare(`SELECT 1 FROM sqlite_master WHERE type='index' AND name='approvals_status_created'`).get());
 check("no other table's schema changed", otherTables() === othersBefore);
 
+// ---------- bot inbox: external_key column + unique partial index (additive, idempotent) ----------
+const cols = () => (db.prepare(`PRAGMA table_info(approvals)`).all() as { name: string }[]).map(c => c.name);
+const st = A.approvalState(db);
+check("external_key column added iff missing (copy had it before: " + String(preState.externalKey) + ")", st.externalKey === true && cols().filter(c => c === "external_key").length === 1);
+const idxSql = (db.prepare(`SELECT sql FROM sqlite_master WHERE type='index' AND name='approvals_external_key'`).pluck().get() as string | undefined) ?? "";
+check("unique partial index on external_key WHERE NOT NULL", /CREATE UNIQUE INDEX/i.test(idxSql) && /WHERE external_key IS NOT NULL/i.test(idxSql), idxSql);
+check("CHECK constraints on kind and status untouched", sql1.includes("CHECK (kind IN ('message','memory','local_action','ingest','other'))") && sql1.includes("CHECK (status IN ('pending','approved','rejected'))"));
+check("running the migration again changes nothing (columns, table SQL, index SQL)", (() => { const c0 = cols().join(); A.ensureApprovalTables(db); A.ensureApprovalTables(db); return cols().join() === c0 && tableSql("approvals") === sql1 && (db.prepare(`SELECT sql FROM sqlite_master WHERE name='approvals_external_key'`).pluck().get() as string) === idxSql; })());
+{
+  // Legacy shape (exactly the pre-bot-inbox table) in memory: rows survive, new column is NULL, nothing else changes.
+  const mem = new Database(":memory:");
+  mem.exec(`CREATE TABLE approvals (id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('message','memory','local_action','ingest','other')), title TEXT NOT NULL, detail TEXT, source TEXT, proposed_by TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')), created_at INTEGER NOT NULL, decided_at INTEGER, decided_by TEXT, decision_note TEXT)`);
+  mem.prepare(`INSERT INTO approvals (id, kind, title, proposed_by, status, created_at, decided_at, decided_by) VALUES ('old-1','message','old row','bailey','approved',1,2,'richard')`).run();
+  const before = A.approvalState(mem);
+  A.ensureApprovalTables(mem); A.ensureApprovalTables(mem);
+  const row = mem.prepare(`SELECT * FROM approvals WHERE id='old-1'`).get() as any;
+  check("legacy table: column added once, old row intact with external_key NULL", before.externalKey === false && A.approvalState(mem).externalKey === true && A.approvalState(mem).rows === 1 && row.title === "old row" && row.status === "approved" && row.decided_by === "richard" && row.external_key === null);
+  mem.close();
+}
+
 // existing rows survive a re-run of the migration
 let fixedNow = 1_800_000_000_000;
 const store = A.createApprovalStore(db, () => fixedNow);
@@ -50,6 +70,21 @@ const d3 = store.decide(a1.id, "approved", "richard", "again");
 check("re-approving does not rewrite decided_at or the note", !d3.ok && store.get(a1.id)!.decided_at === fixedNow - 1000 && store.get(a1.id)!.decision_note === "ok");
 check("unknown id is not_found", (() => { const r = store.decide("nope-404", "approved", "richard"); return !r.ok && r.reason === "not_found"; })());
 
+// idempotent add by external_key (store level)
+const keyCount = (k: string) => db.prepare(`SELECT count(*) FROM approvals WHERE external_key = ?`).pluck().get(k) as number;
+const k1 = "test-approvals:key-1";
+const i1 = store.addOrGet({ kind: "other", title: "TEST keyed item", proposedBy: "grok-bot:test", externalKey: k1 });
+const i2 = store.addOrGet({ kind: "message", title: "TEST different title, same key", proposedBy: "grok-bot:other", externalKey: k1 });
+check("addOrGet: same key twice -> one row, second call returns the original unchanged", i1.created && !i2.created && i2.approval.id === i1.approval.id && i2.approval.title === "TEST keyed item" && i2.approval.kind === "other" && keyCount(k1) === 1);
+const n1 = store.addOrGet({ kind: "other", title: "TEST no key A", proposedBy: "bailey" }), n2 = store.addOrGet({ kind: "other", title: "TEST no key B", proposedBy: "bailey" });
+check("addOrGet without a key always inserts (NULL keys don't collide)", n1.created && n2.created && n1.approval.id !== n2.approval.id && n1.approval.external_key === null);
+let dupThrows = false; try { db.prepare(`INSERT INTO approvals (id, kind, title, proposed_by, created_at, external_key) VALUES ('x-dup','other','t','b',1,?)`).run(k1); } catch { dupThrows = true; }
+check("unique index refuses a second raw row with the same key", dupThrows && keyCount(k1) === 1);
+fixedNow += 1000;
+store.decide(i1.approval.id, "approved", "richard", "fine");
+const i3 = store.addOrGet({ kind: "other", title: "TEST retry after decision", proposedBy: "grok-bot:test", externalKey: k1 });
+check("retry after a decision returns the decided row; status/decision never reset to pending", !i3.created && i3.approval.status === "approved" && i3.approval.decision_note === "fine" && i3.approval.title === "TEST keyed item");
+
 // routes through the real server (same guards as every other route)
 const { app } = await import("./server.js"); await app.ready();
 const SAME = { origin: "http://127.0.0.1:3333", "sec-fetch-site": "same-origin", "content-type": "application/json" };
@@ -66,6 +101,31 @@ res = await app.inject({ method: "GET", url: "/approvals", remoteAddress: "100.6
 check("GET /approvals from a tailnet IP without a device token is 401", res.statusCode === 401, res.statusCode);
 res = await app.inject({ method: "POST", url: `/approvals/${created.id}/approve`, remoteAddress: "100.64.1.2", headers: SAME, payload: {} });
 check("approve from a tailnet IP without a device token is 401 and changes nothing", res.statusCode === 401 && store.get(created.id)?.status === "pending", res.statusCode);
+
+// bot inbox routes: idempotent POST with externalKey, GET /approvals/:id
+const k2 = "test-approvals:route-key";
+res = await app.inject({ method: "POST", url: "/approvals", headers: SAME, payload: { kind: "other", title: "TEST Bot check-in", detail: "route test", proposedBy: "grok-bot:test", externalKey: k2 } });
+const kc = res.json();
+check("POST /approvals with a new externalKey: 201, created=true, externalKey echoed", res.statusCode === 201 && kc.created === true && kc.approval?.externalKey === k2 && kc.approval?.status === "pending", res.statusCode);
+res = await app.inject({ method: "POST", url: "/approvals", headers: SAME, payload: { kind: "other", title: "TEST Bot check-in (retry)", proposedBy: "grok-bot:test", externalKey: k2 } });
+check("POST /approvals repeat externalKey: 200, created=false, same row, no duplicate", res.statusCode === 200 && res.json().created === false && res.json().approval.id === kc.approval.id && res.json().approval.title === "TEST Bot check-in" && keyCount(k2) === 1, res.statusCode);
+res = await app.inject({ method: "POST", url: "/approvals", headers: SAME, payload: { kind: "other", title: "x", proposedBy: "grok-bot:test", externalKey: "has space" } });
+check("POST /approvals 400 on an externalKey with spaces", res.statusCode === 400, res.statusCode);
+res = await app.inject({ method: "POST", url: "/approvals", headers: SAME, payload: { kind: "other", title: "x", proposedBy: "grok-bot:test", externalKey: "k".repeat(201) } });
+check("POST /approvals 400 on an over-long externalKey", res.statusCode === 400, res.statusCode);
+res = await app.inject({ method: "POST", url: "/approvals", remoteAddress: "100.64.1.2", headers: SAME, payload: { kind: "other", title: "x", proposedBy: "evil", externalKey: "test-approvals:tailnet" } });
+check("POST /approvals from a tailnet IP without a device token is 401 and inserts nothing", res.statusCode === 401 && keyCount("test-approvals:tailnet") === 0, res.statusCode);
+res = await app.inject({ method: "GET", url: `/approvals/${kc.approval.id}` });
+check("GET /approvals/:id 200 returns the item with its decision fields", res.statusCode === 200 && res.json().approval.id === kc.approval.id && res.json().approval.status === "pending" && "decidedAt" in res.json().approval && res.headers["cache-control"] === "no-store", res.statusCode);
+res = await app.inject({ method: "GET", url: "/approvals/does-not-exist" });
+check("GET /approvals/:id unknown is 404", res.statusCode === 404, res.statusCode);
+res = await app.inject({ method: "GET", url: `/approvals/${kc.approval.id}`, remoteAddress: "100.64.1.2" });
+check("GET /approvals/:id from a tailnet IP without a device token is 401", res.statusCode === 401, res.statusCode);
+res = await app.inject({ method: "POST", url: `/approvals/${kc.approval.id}/approve`, headers: SAME, payload: { note: "go ahead" } });
+const readBack = await app.inject({ method: "GET", url: `/approvals/${kc.approval.id}` });
+check("approve then GET /approvals/:id reads the decision back", res.statusCode === 200 && readBack.json().approval.status === "approved" && readBack.json().approval.decisionNote === "go ahead" && readBack.json().approval.decidedBy === "richard");
+res = await app.inject({ method: "POST", url: "/approvals", headers: SAME, payload: { kind: "other", title: "TEST retry after approve", proposedBy: "grok-bot:test", externalKey: k2 } });
+check("POST retry after approval returns 200 with status approved (not reset to pending)", res.statusCode === 200 && res.json().approval.status === "approved" && keyCount(k2) === 1, res.statusCode);
 
 res = await app.inject({ method: "GET", url: "/approvals" });
 const list = res.json();
