@@ -36,6 +36,7 @@ import { addCrossSiteGuard, allowedOrigins } from "./security.js";
 import { addDeviceAuthGuard, parseBindHosts } from "./device-auth.js";
 import { pairingRoutes } from "./pairing-routes.js";
 import { approvalsRoutes } from "./approvals.js";
+import { ideaIntakeRoutes } from "./idea-intake.js";
 import { ttsRoutes } from "./tts-routes.js";
 import { voiceTurnRoutes } from "./voice-turn-routes.js";
 import { createServer } from "node:http";
@@ -154,10 +155,11 @@ app.get("/memories/semantic-search", async (request, reply) => {
 });
 
 // POST /ideas logic, shared with web/voice "make this an idea" (same auto-queueing, same response shape).
-function createUserIdea(title: string, content: string, log: { error: (o: unknown, m?: string) => void }) {
+function createUserIdea(title: string, content: string, log: { error: (o: unknown, m?: string) => void }, origin = "user") {
   const result = createOriginalIdea(
     title,
-    content
+    content,
+    origin
   );
 
   // Auto-queue evaluation and research for user-created ideas only (worker child ideas don't pass through here).
@@ -251,6 +253,7 @@ app.register(projectsRoutes, { db: researchDb });
 app.register(commandCenterRoutes, { db: researchDb });
 app.register(pairingRoutes, { db: researchDb });
 app.register(approvalsRoutes, { db: researchDb });
+app.register(ideaIntakeRoutes, { db: researchDb, getIdea, createIdea: (title, content, origin) => createUserIdea(title, content, app.log, origin) });
 app.register(ttsRoutes);
 app.register(voiceTurnRoutes, { db: researchDb, createIdea: async (title, content) => { const r = createUserIdea(title, content, app.log); return { id: r.idea.id, title: r.idea.title }; } });
 app.register(chatRoutes, { db: researchDb, createIdea: async (title, content) => { const r = createUserIdea(title, content, app.log); return { id: r.idea.id, title: r.idea.title }; } });
