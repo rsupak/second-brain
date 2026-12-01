@@ -135,6 +135,9 @@ export type ExplorerDeps = {
   now?: () => number; log?: (...a: unknown[]) => void; idleMs?: number;
   /** Read-only calendar (null = not configured). Default: created when GOOGLE_FAMILY_ICS_URL is set. */
   calendar?: ReturnType<typeof createCalendar> | null;
+  /** Optional spoken-reply polish for voice turns (the phone channel passes Bailey's persona). Must be idempotent.
+   *  Applied to assistant voice turns as they are stored; the caller applies the same function to the returned reply. */
+  polish?: (reply: string) => string;
 };
 type Pending = { kind: "confirm" | "choose"; candidates: Array<{ id: string; title: string }> }
   | { kind: "save_idea"; draft: IdeaDraft } | { kind: "save_skill"; proposal: SkillProposal; proposals?: SkillProposal[] };
@@ -161,7 +164,11 @@ export function createExplorer(d: ExplorerDeps) {
   ensureTopicSkillTables(d.db); // skill_idea_links (idempotent)
   const now = d.now ?? Date.now, log = d.log ?? (() => {}), idleMs = d.idleMs ?? IDLE_MS;
   { const rawLlm = d.llm; d = { ...d, llm: (m, o) => rawLlm(withClock(m, new Date(now())), o) }; } // every prompt knows the local date/time
-  const store: ConversationStore = createConversationStore(d.db, now);
+  const baseStore: ConversationStore = createConversationStore(d.db, now);
+  const polish = d.polish;
+  const store: ConversationStore = polish
+    ? { ...baseStore, addTurn: (sid, role, text, channel) => baseStore.addTurn(sid, role, role === "assistant" && channel === "voice" ? polish(text) : text, channel) }
+    : baseStore;
   const taskStore: TaskStore = createTaskStore(d.db, now); // creates the tasks table if missing (additive)
   const tasks = createTaskAgent(taskStore, { now });
   const calendar = d.calendar !== undefined ? d.calendar : calendarConfigured() ? createCalendar({ now, log }) : null;

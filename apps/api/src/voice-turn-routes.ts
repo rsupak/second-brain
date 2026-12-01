@@ -11,13 +11,10 @@ import { createExplorer, type LLM } from "./voice/explore.js";
 import { createSkillStore, ActiveDeepDiveError, SkillExistsError, NotFoundError } from "./skill-jobs.js";
 import { createTopicSkillStore } from "./topic-skills.js";
 import { CHAT_MODEL } from "./chat-routes.js";
+import { PERSONA_SYSTEM, polishSpoken, wantsDetail } from "./persona.js";
 
-export const JARVIS_SPOKEN_SYSTEM =
-  "You are Bailey, Richard's local JARVIS-style assistant, speaking aloud. " +
-  "Answer in one to three short spoken sentences, plain text only, no markdown or lists. " +
-  "When you need a decision from Richard, address him as \"sir\". " +
-  "Ask before acting. Never claim you have performed an action, saved, sent, queued, or changed anything unless that already happened in this conversation. " +
-  "If you don't know, say so briefly.";
+/** Bailey's phone persona (defined in persona.ts). */
+export const JARVIS_SPOKEN_SYSTEM = PERSONA_SYSTEM;
 
 export const VOICE_TURN_MAX_CHARS = 2000;
 
@@ -120,6 +117,8 @@ export async function voiceTurnRoutes(
     }
 
     const createIdea = runtime.createIdea ?? opts.createIdea;
+    const detail = wantsDetail(parsed.data.text);
+    const polish = (s: string) => polishSpoken(s, { detail });
     const ex = createExplorer({
       db,
       model: CHAT_MODEL,
@@ -133,18 +132,20 @@ export async function voiceTurnRoutes(
       createTopicSkill: async (t, s, sid, rel) => skillResult(() => topics.create(t, s, sid, rel ?? null)),
       generalAnswer: q => (runtime.generalAnswer ?? defaultGeneralAnswer)(q),
       ...("calendar" in runtime ? { calendar: runtime.calendar as never } : {}),
+      polish,
     });
 
     try {
       const r = await ex.handle(deviceId, parsed.data.text);
+      const spoken = polish(r.reply);
       let sessionId = r.sessionId;
       if (!sessionId) {
         const s = store.startSession({ channel: "voice", deviceId });
         store.addTurn(s.id, "user", parsed.data.text, "voice");
-        store.addTurn(s.id, "assistant", r.reply, "voice");
+        store.addTurn(s.id, "assistant", spoken, "voice");
         sessionId = s.id;
       }
-      return { sessionId, reply: r.reply };
+      return { sessionId, reply: spoken };
     } catch (err) {
       request.log.error(err);
       return reply.code(503).send({ error: "AI response unavailable" });

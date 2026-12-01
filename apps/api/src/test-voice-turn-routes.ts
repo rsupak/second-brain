@@ -67,8 +67,8 @@ const store = createConversationStore(db);
 const post = (payload: Record<string, unknown>, headers: Record<string, string> = {}, ip = remote) =>
   app.inject({ method: "POST", url: "/voice/turn", remoteAddress: ip, headers: { "content-type": "application/json", ...headers }, payload });
 
-check("JARVIS prompt asks before acting, uses sir, and never claims an action",
-  /address him as "sir"/.test(JARVIS_SPOKEN_SYSTEM)
+check("JARVIS prompt asks before acting, uses Richard (never sir), and never claims an action",
+  /Address him as Richard, never as "sir"/.test(JARVIS_SPOKEN_SYSTEM)
   && /Ask before acting/.test(JARVIS_SPOKEN_SYSTEM)
   && /Never claim you have performed an action/.test(JARVIS_SPOKEN_SYSTEM)
   && /one to three short spoken sentences/.test(JARVIS_SPOKEN_SYSTEM));
@@ -101,6 +101,7 @@ const sess = store.getSession(firstBody.sessionId);
 check("session is channel voice and belongs to this device", !!sess && sess.channel === "voice" && !!sess.device_id && sess.device_id.startsWith("phone:"), sess ? { channel: sess.channel, hasDevice: !!sess.device_id } : "missing");
 const turns1 = store.turns(firstBody.sessionId);
 check("first turn stored user and assistant voice turns", turns1.length === 2 && turns1[0]?.role === "user" && turns1[0]?.channel === "voice" && turns1[1]?.role === "assistant" && turns1[1]?.channel === "voice" && turns1[0]?.text === "Hello Bailey, how are you?" && turns1[1]?.text === firstBody.reply);
+check("phone reply uses Richard, never sir (persona polish)", /\bRichard\b/.test(firstBody.reply) && !/\bsir\b/i.test(firstBody.reply), firstBody.reply);
 
 const second = await post({ sessionId: firstBody.sessionId, text: "Thanks, that's all." }, auth);
 const secondBody = second.json();
