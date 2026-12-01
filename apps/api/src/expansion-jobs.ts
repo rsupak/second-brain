@@ -87,6 +87,12 @@ export function createExpansionJobStore(db: Database.Database) {
       AND lease_until > ?
   `);
 
+  // Only the current owner of an unexpired lease can extend it (a paused job stays owned).
+  const renewLease = db.prepare(`
+    UPDATE jobs SET lease_until = ?
+    WHERE id = ? AND status = 'running' AND lease_owner = ? AND lease_until > ?
+  `);
+
   const selectIdea = db.prepare(`SELECT * FROM ideas WHERE id = ?`);
 
   const countChildren = db.prepare(`
@@ -226,6 +232,16 @@ export function createExpansionJobStore(db: Database.Database) {
     /** Save children and complete the job, only if this worker still owns it. */
     complete(job: ExpansionJob, idea: Idea, branches: Branch[] | null): number {
       return completeTx.immediate(job, idea, branches);
+    },
+
+    owns(job: ExpansionJob): boolean {
+      return !!checkOwnership.get(job.id, job.lease_owner, Date.now());
+    },
+
+    /** Extend the lease, only if this worker still owns an unexpired one. */
+    renew(job: ExpansionJob, leaseMs = LEASE_MS): boolean {
+      const now = Date.now();
+      return renewLease.run(now + leaseMs, job.id, job.lease_owner, now).changes === 1;
     },
 
     /** Record a failure, only if this worker still owns the job. */

@@ -9,6 +9,7 @@ import {
   type Branch,
   type ExpansionJob
 } from "./expansion-jobs.js";
+import { claimIfIdle, withVoicePause, VoicePauseLostError } from "./voice-pause.js";
 
 const db = new Database(process.env.BRAIN_DB ?? "./data/brain.sqlite");
 db.pragma("journal_mode = WAL");
@@ -18,12 +19,12 @@ const POLL_MS = 5000;
 
 const store = createExpansionJobStore(db);
 
-async function expand(idea: Idea): Promise<Branch[]> {
+async function expand(idea: Idea, llm: typeof generateResponse = generateResponse): Promise<Branch[]> {
   const level = idea.depth === 0
     ? "secondary"
     : "tertiary";
 
-  const raw = await generateResponse([
+  const raw = await llm([
     {
       role: "system",
       content: `You are an idea development agent.
@@ -61,14 +62,22 @@ async function processJob(job: ExpansionJob) {
 
     // If a previous attempt already saved children, skip the model call.
     // complete() re-checks inside its transaction, so children are never duplicated.
+    const llm = withVoicePause(generateResponse, {
+      db, stillOwned: () => store.owns(job), renew: () => store.renew(job),
+      log: m => console.log(m)
+    });
     const branches = store.childCount(idea.id) > 0
       ? null
-      : await expand(idea);
+      : await expand(idea, llm);
 
     const count = store.complete(job, idea, branches);
 
     console.log(`Completed ${job.id}: ${count} branches`);
   } catch (error) {
+    if (error instanceof VoicePauseLostError) {
+      console.warn(`Job ${job.id} is no longer owned by this worker; result discarded.`);
+      return;
+    }
     const message = error instanceof Error
       ? error.message
       : String(error);
@@ -98,7 +107,7 @@ async function tick() {
   busy = true;
 
   try {
-    const job = store.claim();
+    const job = claimIfIdle(db, () => store.claim());
     if (job) await processJob(job);
   } catch (error) {
     console.error("Worker error:", error);

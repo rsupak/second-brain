@@ -85,6 +85,11 @@ export function createResearchJobStore(db: Database.Database) {
     WHERE id = ? AND status = 'running' AND lease_owner = ? AND lease_until > ?
   `);
 
+  const renewLease = db.prepare(`
+    UPDATE jobs SET lease_until = ?
+    WHERE id = ? AND status = 'running' AND lease_owner = ? AND lease_until > ?
+  `);
+
   const findDuplicate = db.prepare(`
     SELECT 1 FROM research_findings WHERE idea_id = ? AND chunk_id = ? AND quote = ?
   `);
@@ -170,6 +175,12 @@ export function createResearchJobStore(db: Database.Database) {
 
     /** Still owned with an unexpired lease (read-only, for early bail-out). */
     owns(job: ResearchJob): boolean { return !!checkOwnership.get(job.id, job.lease_owner, Date.now()); },
+
+    /** Extend the lease, only if this worker still owns an unexpired one. */
+    renew(job: ResearchJob, leaseMs = LEASE_MS): boolean {
+      const now = Date.now();
+      return renewLease.run(now + leaseMs, job.id, job.lease_owner, now).changes === 1;
+    },
 
     complete(job: ResearchJob, ideaId: string, findings: NewFinding[], result: Record<string, unknown>) {
       return completeTx.immediate(job, ideaId, findings, result);

@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { embedTexts, generateResponse } from "./ai.js";
 import { liveFetch, runResearch, searxngSearch, type Idea } from "./research.js";
 import { createResearchJobStore, MAX_ATTEMPTS, type ResearchJob } from "./research-jobs.js";
+import { claimIfIdle, withVoicePause, VoicePauseLostError } from "./voice-pause.js";
 
 const db = new Database(process.env.BRAIN_DB ?? "./data/brain.sqlite");
 db.pragma("journal_mode = WAL");
@@ -19,8 +20,9 @@ async function processJob(job: ResearchJob) {
     if (!idea) throw new Error("Idea not found");
     console.log(`Researching: ${idea.title}`);
 
+    const ctl = { db, stillOwned: () => store.owns(job), renew: () => store.renew(job), log: (m: string) => console.log(`  ${m}`) };
     const { findings, checked, dropped, result } = await runResearch(db, idea, {
-      search, fetch: liveFetch, embed: texts => embedTexts(texts), llm: generateResponse,
+      search, fetch: liveFetch, embed: withVoicePause(texts => embedTexts(texts), ctl), llm: withVoicePause(generateResponse, ctl),
       log: m => console.log(`  ${m}`), stillOwned: () => store.owns(job)
     });
     for (const c of checked) console.log(`  ${c.outcome} (${c.rating === "unchecked" ? "unchecked" : `support=${c.rating.supported}, subject=${c.rating.subject}, question=${c.question}, sim=${c.similarity?.toFixed(3)}`}): ${JSON.stringify(c.claim).slice(0, 160)}`);
@@ -29,6 +31,10 @@ async function processJob(job: ResearchJob) {
     const full = store.complete(job, ideaId, findings, result);
     console.log(`Completed ${job.id}: ${JSON.stringify(full)}`);
   } catch (error) {
+    if (error instanceof VoicePauseLostError) {
+      console.warn(`Job ${job.id} is no longer owned by this worker; result discarded.`);
+      return;
+    }
     const message = error instanceof Error ? error.message : String(error);
     const { owned, retry, delay } = store.fail(job, message);
     if (!owned) { console.warn(`Job ${job.id} is no longer owned by this worker; result discarded.`); return; }
@@ -44,7 +50,7 @@ async function tick() {
   if (busy) return;
   busy = true;
   try {
-    const job = store.claim();
+    const job = claimIfIdle(db, () => store.claim());
     if (job) await processJob(job);
   } catch (error) {
     console.error("Research worker error:", error);
