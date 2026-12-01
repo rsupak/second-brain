@@ -27,7 +27,7 @@ for t in $TESTS; do
   copy="$OUT/db/${t%.ts}.sqlite"
   sqlite3 "$SRC" ".backup '$copy'"
   start=$(date +%s)
-  BRAIN_DB="$copy" SECOND_BRAIN_NO_LISTEN=1 perl -e 'alarm shift; exec @ARGV' $TIMEOUT npx tsx "apps/api/src/$t" > "$OUT/logs/${t%.ts}.log" 2>&1
+  BRAIN_DB="$copy" SECOND_BRAIN_NO_LISTEN=1 VOICE_WARM_ON_OPEN=${VOICE_WARM_ON_OPEN:-0} perl -e 'alarm shift; exec @ARGV' $TIMEOUT npx tsx "apps/api/src/$t" > "$OUT/logs/${t%.ts}.log" 2>&1
   code=$?
   secs=$(( $(date +%s) - start ))
   summary=$(grep -E '[0-9]+ passed' "$OUT/logs/${t%.ts}.log" | tail -1)

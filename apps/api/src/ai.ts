@@ -177,3 +177,27 @@ export async function embedTexts(
     return vectors;
   }, lockHooks);
 }
+
+/** Loads [model] into Ollama ahead of the first phone turn (no inference, nothing generated), so that turn skips the
+ *  ~8 s cold load. Skips when another job holds the inference lock (never swaps the model out from under research or
+ *  expansion) and when the model is already loaded. Returns what happened. */
+export async function warmModel(model: string, o: {
+  keepAlive?: string; numCtx?: number; fetchFn?: typeof fetch;
+  lock?: { tryAcquire(owner: string, leaseMs?: number): boolean; release(owner: string): boolean };
+} = {}): Promise<"loaded" | "already" | "busy" | "failed"> {
+  const f = o.fetchFn ?? fetch; const lock = o.lock ?? getInferenceLock(); const owner = `warm:${process.pid}:${Date.now()}`;
+  if (!lock.tryAcquire(owner, 90_000)) return "busy";
+  try {
+    const ps = await f("http://127.0.0.1:11434/api/ps", { signal: AbortSignal.timeout(2_000) });
+    if (ps.ok) { const j = await ps.json() as { models?: Array<{ name?: string; model?: string }> }; if ((j.models ?? []).some(m => m.name === model || m.model === model)) return "already"; }
+    const keep = o.keepAlive;
+    const r = await f("http://127.0.0.1:11434/api/generate", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, ...(keep ? { keep_alive: /^-?\d+$/.test(keep) ? Number(keep) : keep } : {}), options: { num_ctx: o.numCtx ?? 4096 } }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    await r.text().catch(() => "");
+    return r.ok ? "loaded" : "failed";
+  } catch { return "failed"; }
+  finally { lock.release(owner); }
+}

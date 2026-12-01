@@ -159,7 +159,21 @@ export async function buildCommandCenter(db: Database.Database, opts: { calendar
   };
 }
 
-export async function commandCenterRoutes(app: FastifyInstance, opts: { db: Database.Database; calendar?: ReturnType<typeof createCalendar> | null }) {
+let lastWarm = 0;
+/** Fire-and-forget voice-model preload, at most once a minute; VOICE_WARM_ON_OPEN=0 turns it off. */
+function warmOnOpen(warm?: () => Promise<unknown>) {
+  if (process.env.VOICE_WARM_ON_OPEN === "0" || Date.now() - lastWarm < 60_000) return;
+  lastWarm = Date.now();
+  const run = warm ?? (async () => {
+    const [{ warmModel, voiceKeepAlive }, { CHAT_MODEL }] = await Promise.all([import("./ai.js"), import("./chat-routes.js")]);
+    const r = await warmModel(CHAT_MODEL, { keepAlive: voiceKeepAlive(), numCtx: 4096 });
+    if (r === "loaded" || r === "failed") console.error(`[voice-warm] ${CHAT_MODEL}: ${r}`);
+  });
+  void run().catch(() => {});
+}
+export function resetWarmThrottle() { lastWarm = 0; }
+
+export async function commandCenterRoutes(app: FastifyInstance, opts: { db: Database.Database; calendar?: ReturnType<typeof createCalendar> | null; warm?: () => Promise<unknown> }) {
   seedProjects(opts.db);
   seedCommandCenterTask(opts.db);
   seedUsageSnapshot(opts.db);
@@ -180,6 +194,7 @@ export async function commandCenterRoutes(app: FastifyInstance, opts: { db: Data
   });
   app.get("/command-center", async (_req, reply) => {
     reply.header("cache-control", "no-store");
+    warmOnOpen(opts.warm); // the phone opens the command center first: get the voice model loaded before the first turn
     return buildCommandCenter(opts.db, { calendar: opts.calendar });
   });
   app.get("/command-center/host", async (_req, reply) => {
