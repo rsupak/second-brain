@@ -232,6 +232,7 @@ export async function voiceTurnRoutes(
       const msgs = note && !o?.format && m[0]?.role === "system" ? [{ ...m[0], content: m[0].content + note }, ...m.slice(1)] : m;
       return (runtime.llm ?? defaultLlm)(msgs, o);
     };
+    const tSetup = Date.now();
     const ex = createExplorer({
       db,
       model: CHAT_MODEL,
@@ -258,6 +259,7 @@ export async function voiceTurnRoutes(
       polish,
     });
 
+    const setupMs = Date.now() - tSetup;
     try {
       const r = await ex.handle(deviceId, text, resolved ? { sessionId: resolved.id } : {});
       const spoken = polish(r.reply);
@@ -272,7 +274,7 @@ export async function voiceTurnRoutes(
       // out, the whole (correct) reply follows rather than a remainder that no longer fits.
       const rest = early === undefined ? spoken : spoken.startsWith(early) ? spoken.slice(early.length).trim() : spoken;
       if (early !== undefined && !spoken.startsWith(early)) app.log.warn("voice early sentence superseded by the final reply");
-      timing("explorer", r.timings, { intent: r.intent, replyChars: spoken.length, early: early !== undefined ? true : undefined, ...cutInfo });
+      timing("explorer", r.timings, { intent: r.intent, replyChars: spoken.length, early: early !== undefined ? true : undefined, setupMs, ...cutInfo });
       return ok(sessionId, spoken, {}, rest);
     } catch (err) {
       timing("error");
