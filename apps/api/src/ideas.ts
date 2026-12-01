@@ -136,9 +136,10 @@ export function enqueueExpansion(ideaId: string): string {
 
 export function createOriginalIdea(
   title: string,
-  content: string
+  content: string,
+  origin = "user"
 ) {
-  const idea = createIdea(title, content);
+  const idea = createIdea(title, content, undefined, origin);
   const jobId = enqueueExpansion(idea.id);
 
   return { idea, jobId };
