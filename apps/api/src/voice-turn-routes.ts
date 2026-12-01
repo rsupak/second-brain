@@ -109,6 +109,14 @@ export async function voiceTurnRoutes(
   app.post("/voice/turn", async (request, reply) => {
     const parsed = Body.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "Invalid request" });
+    // Per-turn stage timing (Dec 1): one structured log line per turn, no utterance text, no schema change.
+    const wall0 = Date.now();
+    const timing = (path: string, t: Record<string, number> = {}, extra: Record<string, unknown> = {}) => {
+      const pick = (k: string) => (typeof t[k] === "number" ? t[k] : undefined);
+      app.log.info({ voiceTiming: { path, totalMs: Date.now() - wall0, modelMs: pick("llm"), calendarMs: pick("calendar"), contextMs: pick("context"),
+        intentMs: pick("intent"), calendarFresh: pick("calendarFresh") ? true : undefined, calendarClaimReplaced: pick("calendarClaim") ? true : undefined,
+        session: resolved ? "continued" : "new", ...extra } }, "voice turn timing");
+    };
 
     const deviceId = deviceIdFromRequest(request);
     if (parsed.data.sessionId) {
@@ -135,6 +143,7 @@ export async function voiceTurnRoutes(
       const sid = sessionFor();
       store.addTurn(sid, "user", parsed.data.text, "voice");
       store.addTurn(sid, "assistant", fast, "voice");
+      timing("persona-fast");
       return { sessionId: sid, reply: fast };
     }
 
@@ -146,6 +155,7 @@ export async function voiceTurnRoutes(
       const sid = sessionFor();
       store.addTurn(sid, "user", parsed.data.text, "voice");
       store.addTurn(sid, "assistant", botAnswer, "voice");
+      timing("bot", {}, { intent: botIntent?.kind });
       return { sessionId: sid, reply: botAnswer };
     }
 
@@ -182,8 +192,10 @@ export async function voiceTurnRoutes(
         store.addTurn(s.id, "assistant", spoken, "voice");
         sessionId = s.id;
       }
+      timing("explorer", r.timings, { intent: r.intent, replyChars: spoken.length });
       return { sessionId, reply: spoken };
     } catch (err) {
+      timing("error");
       request.log.error(err);
       return reply.code(503).send({ error: "AI response unavailable" });
     }
