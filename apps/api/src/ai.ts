@@ -201,3 +201,67 @@ export async function warmModel(model: string, o: {
   } catch { return "failed"; }
   finally { lock.release(owner); }
 }
+
+/**
+ * Streaming variant of [generateResponse] for the phone voice path: same inference lock, same options, but Ollama
+ * streams tokens and [onDelta] gets each piece as it arrives. Resolves with the full reply (think blocks removed).
+ */
+export async function generateResponseStream(
+  messages: OllamaMessage[],
+  options: GenerateOptions = {},
+  onDelta: (piece: string) => void = () => {},
+): Promise<string> {
+  return getInferenceLock().withInferenceLock(
+    lockSignal => callOllamaStream(messages, options, lockSignal, onDelta),
+    lockHooks
+  );
+}
+
+async function callOllamaStream(
+  messages: OllamaMessage[],
+  options: GenerateOptions,
+  lockSignal: AbortSignal,
+  onDelta: (piece: string) => void,
+): Promise<string> {
+  const response = await fetch("http://127.0.0.1:11434/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: options.model ?? "qwen3:4b",
+      messages,
+      stream: true,
+      think: options.think ?? false,
+      ...(options.keepAlive ? { keep_alive: /^-?\d+$/.test(options.keepAlive) ? Number(options.keepAlive) : options.keepAlive } : {}),
+      options: {
+        temperature: options.temperature ?? 0.2,
+        num_ctx: options.numCtx ?? 2048,
+        num_predict: options.numPredict ?? 700,
+      },
+    }),
+    signal: AbortSignal.any([lockSignal, AbortSignal.timeout(options.timeoutMs ?? 300000)]),
+  });
+  if (!response.ok || !response.body) {
+    const details = await response.text();
+    throw new Error(`Ollama request failed (${response.status}): ${details}`);
+  }
+  const decoder = new TextDecoder();
+  let buf = "";
+  let full = "";
+  let doneReason: string | undefined;
+  const take = (line: string) => {
+    if (!line.trim()) return;
+    const data = JSON.parse(line) as { message?: { content?: string }; done?: boolean; done_reason?: string };
+    const piece = data.message?.content ?? "";
+    if (piece) { full += piece; onDelta(piece); }
+    if (data.done) doneReason = data.done_reason;
+  };
+  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+    buf += decoder.decode(chunk, { stream: true });
+    let nl: number;
+    while ((nl = buf.indexOf("\n")) >= 0) { take(buf.slice(0, nl)); buf = buf.slice(nl + 1); }
+  }
+  take(buf + decoder.decode());
+  const content = full.replace(/<think>[\s\S]*?<\/think>/g, "").replace(/^[\s\S]*?<\/think>/, "").trim();
+  if (!content) throw new Error(`Ollama returned empty content. Completion reason: ${doneReason ?? "unknown"}`);
+  return content;
+}
