@@ -40,8 +40,10 @@ export function resetVoiceTurn(opts: VoiceTurnRuntime = {}) {
 }
 
 async function defaultLlm(messages: Parameters<LLM>[0], options?: Parameters<LLM>[1]) {
-  const { generateResponse } = await import("./ai.js");
+  const { generateResponse, voiceKeepAlive } = await import("./ai.js");
+  const keepAlive = options?.model ? undefined : voiceKeepAlive(); // only the voice model stays warm
   return generateResponse(messages, {
+    ...(keepAlive ? { keepAlive } : {}),
     model: options?.model ?? CHAT_MODEL,
     think: false,
     temperature: options?.temperature ?? 0.3,

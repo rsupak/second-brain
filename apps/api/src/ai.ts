@@ -53,6 +53,14 @@ interface GenerateOptions {
   model?: string;
   /** Optional Ollama think flag; defaults to false (unchanged behavior). */
   think?: boolean;
+  /** Optional Ollama keep_alive (e.g. "30m", "-1" = forever). Unset keeps Ollama's default (5m). */
+  keepAlive?: string;
+}
+
+/** How long Ollama keeps the voice/chat model loaded after a phone or chat turn (env VOICE_KEEP_ALIVE, default 30m). */
+export function voiceKeepAlive(): string | undefined {
+  const v = (process.env.VOICE_KEEP_ALIVE ?? "30m").trim();
+  return v === "" || v === "default" ? undefined : v;
 }
 
 export async function generateResponse(
@@ -82,6 +90,7 @@ async function callOllama(
         messages,
         stream: false,
         think: options.think ?? false,
+        ...(options.keepAlive ? { keep_alive: /^-?\d+$/.test(options.keepAlive) ? Number(options.keepAlive) : options.keepAlive } : {}),
         ...(options.format
           ? { format: options.format }
           : {}),

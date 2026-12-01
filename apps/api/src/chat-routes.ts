@@ -28,7 +28,7 @@ export async function chatRoutes(app: FastifyInstance, opts: { db: Database.Data
   const ex = createExplorer({
     db, model: CHAT_MODEL, log: (...a) => app.log.info(a.map(String).join(" ")),
     embed: async xs => (await import("./ai.js")).embedTexts(xs),
-    llm: async (m, o) => (await import("./ai.js")).generateResponse(m, { model: o?.model ?? CHAT_MODEL, think: false, temperature: o?.temperature ?? 0.3, numPredict: o?.numPredict ?? 450, numCtx: o?.numCtx ?? 4096, ...(o?.format ? { format: o.format } : {}), timeoutMs: o?.model ? 300_000 : 120_000 }),
+    llm: async (m, o) => { const ai = await import("./ai.js"); const ka = ai.voiceKeepAlive(); return ai.generateResponse(m, { ...(ka && !o?.model ? { keepAlive: ka } : {}), model: o?.model ?? CHAT_MODEL, think: false, temperature: o?.temperature ?? 0.3, numPredict: o?.numPredict ?? 450, numCtx: o?.numCtx ?? 4096, ...(o?.format ? { format: o.format } : {}), timeoutMs: o?.model ? 300_000 : 120_000 }); },
     captureIdea: async c => opts.createIdea(c.split(/\s+/).slice(0, 10).join(" "), c),
     createIdea: opts.createIdea,
     createSkill: async id => skillResult(() => skills.create(id)),
