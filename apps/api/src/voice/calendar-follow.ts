@@ -70,9 +70,10 @@ const CLAIM = /\b(?:you(?:'ve| have)(?: got)?|you got|there(?:'s| is| are)|(?:'s
 export function calendarClaimDays(reply: string): string[] {
   const out: string[] = [];
   for (const s of reply.match(/[^.!?]+[.!?]*/g) ?? [reply]) {
-    if (/\?\s*$/.test(s)) continue; // a question back ("want me to check Friday?") asserts nothing
-    const n = norm(s); if (!CLAIM.test(n)) continue;
-    for (const d of daysIn(s)) if (!out.includes(d)) out.push(d);
+    // a question back ("want me to check Friday?") asserts nothing; "Tomorrow's pretty open, what's on your mind?" still does
+    const body = /\?\s*$/.test(s) ? s.replace(/[^,;]*\?\s*$/, "") : s; if (!body.trim()) continue;
+    if (!CLAIM.test(norm(body))) continue;
+    for (const d of daysIn(body)) if (!out.includes(d)) out.push(d);
   }
   return out.map(q);
 }
