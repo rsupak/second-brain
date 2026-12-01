@@ -113,6 +113,7 @@ async function streamTurn(payload: Record<string, unknown>) {
   return { status: res.status, type: res.headers.get("content-type") ?? "", events };
 }
 
+const beforeS1 = Date.now();
 const s1 = await streamTurn({ text: "Do heat pumps work in the cold?" });
 const early = s1.events.find(x => x.e.type === "early");
 const done = s1.events.find(x => x.e.type === "done");
@@ -122,6 +123,11 @@ check("done: early + rest is the stored reply", !!done && `${early?.e.text} ${do
 const sid = done?.e.sessionId as string;
 const stored = store.turns(sid);
 check("stream turn stored once (user + assistant)", stored.length === 2 && stored[1]?.text === streamReply, stored.map(t => t.role));
+{
+  const { lastInteractiveAt, isVoiceActive } = await import("./voice-pause.js");
+  const last = lastInteractiveAt(db);
+  check("stream turn counts as voice activity (background jobs pause)", last !== null && last >= beforeS1 && isVoiceActive(db), { last, beforeS1 });
+}
 
 // Deterministic path: no early event, rest is the whole reply.
 const s2 = await streamTurn({ sessionId: sid, text: "what can you do" });
