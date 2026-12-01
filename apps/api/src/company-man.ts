@@ -130,7 +130,9 @@ export function createCompanyMan(db: Database.Database, now = () => Date.now()) 
     return { review: row, created: true };
   }
 
-  const promoteTx = db.transaction((ideaId: string, o: { projectId?: string | null; projectName?: string | null; via: string; requestedBy: string; externalKey?: string | null }) => {
+  type PromoteOpts = { projectId?: string | null; linkProjectId?: string | null; createNew?: boolean; projectName?: string | null; via: string; requestedBy: string; externalKey?: string | null };
+  type PromoteResult = { promotion: IdeaPromotion; created: boolean; needsConfirmation?: undefined } | { needsConfirmation: true; candidate: Project; promotion?: undefined; created: false };
+  const promoteTx = db.transaction((ideaId: string, o: PromoteOpts): PromoteResult => {
     const already = promotionFor(ideaId);
     if (already) return { promotion: already, created: false };
     if (o.externalKey) {
@@ -140,19 +142,23 @@ export function createCompanyMan(db: Database.Database, now = () => Date.now()) 
     const i = idea(ideaId); if (!i) throw new PromoteError(404, "Idea not found");
     if (i.depth !== 0) throw new PromoteError(409, "Only top-level ideas can be promoted");
     let project: Project | null = null; let createdProject = false;
-    if (o.projectId) {
-      project = projects.get(o.projectId);
+    const linkId = o.linkProjectId ?? o.projectId ?? null; // projectId kept as an alias of linkProjectId
+    const byName = (n: string) => db.prepare(`SELECT id FROM projects WHERE name = ? COLLATE NOCASE AND status != 'deleted' ORDER BY created_at LIMIT 1`).pluck().get(n) as string | undefined;
+    if (linkId) { // explicit link chosen by Richard
+      project = projects.get(linkId);
       if (!project || project.status === "deleted") throw new PromoteError(404, "Project not found");
-    } else if (i.project_id) {
+    } else if (!o.createNew && i.project_id) { // the idea was already linked to a project earlier: keep that link
       const p = projects.get(i.project_id); if (p && p.status !== "deleted") project = p;
     }
-    if (!project) { // link to an existing project with that name (or the idea's title) instead of creating a duplicate name
-      const id = db.prepare(`SELECT id FROM projects WHERE name = ? COLLATE NOCASE AND status != 'deleted' ORDER BY created_at LIMIT 1`).pluck().get((o.projectName?.trim() || i.title).slice(0, 120)) as string | undefined;
-      if (id) project = projects.get(id);
+    const wanted = (o.projectName?.trim() || i.title).slice(0, 120);
+    if (!project && !o.createNew) { // a same-named project exists: never auto-link; Richard picks link or new. Nothing is written.
+      const id = byName(wanted);
+      if (id) return { needsConfirmation: true as const, candidate: projects.get(id)!, created: false as const };
     }
     const review = reviewsFor(ideaId)[0];
     if (!project) {
-      const name = (o.projectName?.trim() || i.title).slice(0, 120);
+      let name = wanted; // createNew with a taken name gets a numbered name so project names stay unique
+      for (let n = 2; byName(name); n++) name = `${wanted.slice(0, 112)} (${n})`;
       const desc = [i.content.slice(0, 1000), review ? `Company Man (${review.verdict}${review.priority ? ", " + review.priority : ""}): ${review.notes.slice(0, 500)}` : null].filter(Boolean).join("\n\n");
       project = projects.add({ name, description: desc, status: "planned", next_step: "Company Man: write the project brief" });
       createdProject = true;
@@ -168,7 +174,7 @@ export function createCompanyMan(db: Database.Database, now = () => Date.now()) 
 
   return {
     packet, queue, addReview, reviewsFor, promotionFor, viewPromotion, viewReview,
-    promote: (ideaId: string, o: Parameters<typeof promoteTx>[1]) => promoteTx.immediate(ideaId, o),
+    promote: (ideaId: string, o: PromoteOpts): PromoteResult => promoteTx.immediate(ideaId, o),
     listPromotions(needsBrief = false, limit = 50) {
       const rows = db.prepare(`SELECT p.* FROM idea_promotions p ${needsBrief ? "JOIN tasks t ON t.id = p.task_id AND t.status = 'open'" : ""} ORDER BY p.created_at DESC LIMIT ?`).all(Math.max(1, Math.min(200, limit))) as IdeaPromotion[];
       return rows.map(viewPromotion);
@@ -184,9 +190,12 @@ const ReviewBody = z.object({
   risks: z.string().trim().min(1).max(2000).nullable().optional(), firstMilestone: z.string().trim().min(1).max(500).nullable().optional(), externalKey: KEY,
 }).strict();
 const PromoteBody = z.object({
-  projectId: z.string().trim().min(1).max(100).nullable().optional(), projectName: z.string().trim().min(1).max(120).nullable().optional(),
+  projectId: z.string().trim().min(1).max(100).nullable().optional(), linkProjectId: z.string().trim().min(1).max(100).nullable().optional(),
+  createNew: z.boolean().optional(), projectName: z.string().trim().min(1).max(120).nullable().optional(),
   via: z.enum(PROMOTE_VIA), requestedBy: NAME.default("richard"), externalKey: KEY.nullable().optional(),
-}).strict();
+}).strict()
+  .refine(b => !(b.projectId && b.linkProjectId && b.projectId !== b.linkProjectId), { message: "projectId and linkProjectId differ" })
+  .refine(b => !(b.createNew && (b.projectId || b.linkProjectId)), { message: "use either createNew or linkProjectId" });
 const Id = z.object({ id: z.string().min(1).max(100) });
 const QueueQ = z.object({ limit: z.coerce.number().int().min(1).max(20).default(5) }).strict();
 const PromList = z.object({ needsBrief: z.enum(["0", "1"]).default("0"), limit: z.coerce.number().int().min(1).max(200).default(50) }).strict();
@@ -217,7 +226,17 @@ export async function companyManRoutes(app: FastifyInstance, opts: { db: Databas
   app.post("/ideas/:id/promote", async (req, reply) => {
     const p = Id.safeParse(req.params); const b = PromoteBody.safeParse(req.body ?? {});
     if (!p.success || !b.success) return reply.code(400).send({ error: "Invalid request", details: b.success ? undefined : b.error.issues });
-    try { const r = cm.promote(p.data.id, b.data); return reply.code(r.created ? 201 : 200).send({ created: r.created, promotion: cm.viewPromotion(r.promotion) }); }
+    try {
+      const r = cm.promote(p.data.id, b.data);
+      if (r.needsConfirmation) {
+        const c = r.candidate;
+        return reply.code(409).send({ needsConfirmation: true, created: false,
+          error: `A project named "${c.name}" already exists. Nothing was created. Re-send with linkProjectId to link it, or createNew: true for a new project.`,
+          candidateProject: { id: c.id, name: c.name, status: c.status, nextStep: c.next_step ?? null },
+          options: { link: { linkProjectId: c.id }, createNew: { createNew: true } } });
+      }
+      return reply.code(r.created ? 201 : 200).send({ created: r.created, promotion: cm.viewPromotion(r.promotion) });
+    }
     catch (e) { return fail(reply, e); }
   });
   app.get("/promotions", async (req, reply) => {

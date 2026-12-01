@@ -102,16 +102,31 @@ res = await app.inject({ method: "POST", url: `/ideas/${Bi.idea.id}/promote`, he
 check("bad via: 400", res.statusCode === 400, res.statusCode);
 res = await app.inject({ method: "POST", url: `/ideas/${Bi.idea.id}/promote`, remoteAddress: "100.64.1.2", headers: J, payload: { via: "phone" } });
 check("promote from tailnet without a token: 401, nothing created", res.statusCode === 401 && JSON.stringify(cnt()) === JSON.stringify(c1), res.statusCode);
-// link to an existing project by name (case-insensitive) -> no new project
+// a same-named project is never auto-linked: 409 needsConfirmation + candidate, nothing created
 const existing = db.prepare(`SELECT id, name FROM projects WHERE status != 'deleted' AND id != ? ORDER BY name LIMIT 1`).get(projA.id) as any;
+res = await app.inject({ method: "POST", url: `/ideas/${Bi.idea.id}/promote`, headers: J, payload: { via: "voice", projectName: existing.name.toLowerCase() } });
+check("projectName matching an existing project: 409 needsConfirmation with the candidate and both options; nothing created",
+  res.statusCode === 409 && res.json().needsConfirmation === true && res.json().candidateProject?.id === existing.id && res.json().options?.link?.linkProjectId === existing.id && res.json().options?.createNew?.createNew === true && JSON.stringify(cnt()) === JSON.stringify(c1) && one(`SELECT project_id FROM ideas WHERE id = ?`, Bi.idea.id) === null, res.json());
+const Dt = (await app.inject({ method: "POST", url: "/ideas/intake", headers: J, payload: { title: existing.name, content: "Same name as a project.", sourceBot: "bailey", externalKey: "bailey:t-cm:d" } })).json();
+res = await app.inject({ method: "POST", url: `/ideas/${Dt.idea.id}/promote`, headers: J, payload: { via: "phone" } });
+check("idea title matching an existing project (no projectName): 409 needsConfirmation, nothing created", res.statusCode === 409 && res.json().needsConfirmation && res.json().candidateProject.id === existing.id && one(`SELECT count(*) FROM idea_promotions WHERE idea_id = ?`, Dt.idea.id) === 0, res.statusCode);
+res = await app.inject({ method: "POST", url: `/ideas/${Dt.idea.id}/promote`, headers: J, payload: { via: "phone", createNew: true, linkProjectId: existing.id } });
+check("createNew together with linkProjectId: 400", res.statusCode === 400, res.statusCode);
+const cD = cnt();
+res = await app.inject({ method: "POST", url: `/ideas/${Dt.idea.id}/promote`, headers: J, payload: { via: "phone", createNew: true } });
+const newProj = res.statusCode === 201 ? db.prepare(`SELECT * FROM projects WHERE id = ?`).get(res.json().promotion.projectId) as any : null;
+check("createNew: 201, a new project with a numbered name (names stay unique), the existing project untouched",
+  res.statusCode === 201 && res.json().promotion.createdProject && newProj?.id !== existing.id && newProj?.name === `${existing.name} (2)` && cnt().projects === cD.projects + 1, { code: res.statusCode, name: newProj?.name });
 const [pa, pb] = await Promise.all([
-  app.inject({ method: "POST", url: `/ideas/${Bi.idea.id}/promote`, headers: J, payload: { via: "voice", projectName: existing.name.toLowerCase() } }),
-  app.inject({ method: "POST", url: `/ideas/${Bi.idea.id}/promote`, headers: J, payload: { via: "phone", projectName: existing.name.toLowerCase() } }),
+  app.inject({ method: "POST", url: `/ideas/${Bi.idea.id}/promote`, headers: J, payload: { via: "voice", linkProjectId: existing.id } }),
+  app.inject({ method: "POST", url: `/ideas/${Bi.idea.id}/promote`, headers: J, payload: { via: "phone", linkProjectId: existing.id } }),
 ]);
 const codes = [pa.statusCode, pb.statusCode].sort().join(",");
 const c2 = cnt();
-check("two concurrent promotes of one idea: one 201 + one 200, single promotion and task", codes === "200,201" && c2.promos === c1.promos + 1 && c2.tasks === c1.tasks + 1, codes);
-check("projectName matching an existing project links it (no new project)", c2.projects === c1.projects && one(`SELECT project_id FROM idea_promotions WHERE idea_id = ?`, Bi.idea.id) === existing.id && one(`SELECT created_project FROM idea_promotions WHERE idea_id = ?`, Bi.idea.id) === 0);
+check("two concurrent promotes of one idea (explicit linkProjectId): one 201 + one 200, single promotion and task", codes === "200,201" && c2.promos === cD.promos + 2 && c2.tasks === cD.tasks + 2, codes);
+check("linkProjectId links the chosen project (no new project)", c2.projects === cD.projects + 1 && one(`SELECT project_id FROM idea_promotions WHERE idea_id = ?`, Bi.idea.id) === existing.id && one(`SELECT created_project FROM idea_promotions WHERE idea_id = ?`, Bi.idea.id) === 0);
+res = await app.inject({ method: "POST", url: `/ideas/${Bi.idea.id}/promote`, headers: J, payload: { via: "phone", createNew: true } });
+check("after promotion, createNew on the same idea: 200 existing promotion, nothing new", res.statusCode === 200 && res.json().created === false && JSON.stringify(cnt()) === JSON.stringify(c2), res.statusCode);
 // an idea already linked to a project keeps its link
 db.prepare(`UPDATE ideas SET project_id = ? WHERE id = ?`).run(existing.id, Cc.idea.id);
 res = await app.inject({ method: "POST", url: `/ideas/${Cc.idea.id}/promote`, headers: J, payload: { via: "chat" } });

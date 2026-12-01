@@ -24,6 +24,9 @@ const cases: [string, string | null, string?][] = [
   ["Any new ideas from the bots", "recent"],
   ["Where was I on SportsOverlay?", "project", "SportsOverlay"],
   ["where am I with the Chicken Tndr project", "project", "Chicken Tndr"],
+  ["promote the idea Zephyr planner as a new project", "promote", "Zephyr planner"],
+  ["link the idea Zephyr planner to the Chicken Tndr project", "promote", "Zephyr planner"],
+  ["promote Zephyr planner and link it to Chicken Tndr", "promote", "Zephyr planner"],
   ["Brief me", "brief"], ["Bailey, keep me on track.", "brief"], ["what needs my attention today?", "brief"],
   ["How do I promote my LinkedIn post?", null], ["promote my LinkedIn post", null], ["What is a company man?", null],
   ["Where is the nearest gas station?", null], ["Tell me a joke", null], ["new idea: a better promo flow", null],
@@ -68,6 +71,25 @@ check("voice promote again: already promoted, nothing new", /already promoted/.t
 r = await say("promote the idea xylophone moonbase to a project");
 check("voice promote unknown idea: honest 'couldn't find', nothing created", /couldn't find an idea/.test(r.reply) && one(`SELECT count(*) FROM idea_promotions`) === pBefore.promos + 1, r.reply);
 
+{ const d1 = det("promote the idea Zephyr planner as a new project") as any, d2 = det("link the idea Zephyr planner to the Chicken Tndr project") as any, d3 = det("promote Zephyr garden planner to a project") as any;
+  check("detect: 'as a new project' sets createNew; 'link ... to' sets linkTo; plain promote sets neither", d1?.createNew === true && !d1?.linkTo && d2?.linkTo === "Chicken Tndr" && !d2?.createNew && !d3?.createNew && !d3?.linkTo, { d1, d2, d3 }); }
+// an idea whose title matches an existing project: Bailey asks link-or-new, nothing is created
+const P0 = db.prepare(`SELECT id, name FROM projects WHERE status != 'deleted' ORDER BY created_at LIMIT 1`).get() as any;
+const Q1 = await mk("bailey:t-bv:q1", `${P0.name} Wombat`);
+const Q2 = await mk("bailey:t-bv:q2", `Wombat telescope mount`);
+db.prepare(`UPDATE ideas SET title = ? WHERE id = ?`).run(P0.name, Q1.idea.id);
+const pc = () => ({ projects: one(`SELECT count(*) FROM projects`), promos: one(`SELECT count(*) FROM idea_promotions`) });
+let before = pc();
+r = await say(`promote the idea ${P0.name}`);
+check("voice promote, idea name matches an existing project: asks link or new, creates nothing", r.reply.includes(`I found an existing project called ${P0.name}`) && /Should I link .* or make a new project\?/.test(r.reply) && /Nothing was created yet\./.test(r.reply) && JSON.stringify(pc()) === JSON.stringify(before), r.reply);
+r = await say(`promote ${P0.name} as a new project`);
+check("voice 'as a new project': creates a new numbered project", /^Done, Richard\./.test(r.reply) && r.reply.includes(`a new project ${P0.name} (2)`) && pc().projects === before.projects + 1 && pc().promos === before.promos + 1, r.reply);
+before = pc();
+r = await say(`link the idea Wombat telescope mount to the flibbertigibbet project`);
+check("voice link to an unknown project: honest, nothing promoted", /couldn't find a project called flibbertigibbet/.test(r.reply) && JSON.stringify(pc()) === JSON.stringify(before), r.reply);
+r = await say(`link the idea Wombat telescope mount to ${P0.name}`);
+check("voice 'link the idea X to Y': links the existing project, no new project", /^Done, Richard\./.test(r.reply) && r.reply.includes(`part of the project ${P0.name}`) && one(`SELECT project_id FROM idea_promotions WHERE idea_id = ?`, Q2.idea.id) === P0.id && pc().projects === before.projects && pc().promos === before.promos + 1, r.reply);
+
 r = await say("What did Company Man think of Zephyr garden irrigation planner?");
 check("voice review before any review: says not reviewed yet", /hasn't reviewed Zephyr garden irrigation planner yet/.test(r.reply), r.reply);
 await app.inject({ method: "POST", url: `/ideas/${A.idea.id}/reviews`, headers: J, payload: { reviewer: "company-man", verdict: "go", score: 8, priority: "P1", notes: "Worth a small pilot.", firstMilestone: "Sensor list", externalKey: "company-man:review:t-bv-a" } });
@@ -82,7 +104,7 @@ r = await say("where was I on the flibbertigibbet project");
 check("voice project unknown: honest reply", /couldn't find a project called flibbertigibbet/.test(r.reply), r.reply);
 
 r = await say("Brief me");
-check("voice brief: on-track text incl. Company Man review and brief waiting", /Company Man reviewed 1 idea: Zephyr garden irrigation planner \(go\)/.test(r.reply) && /promoted project waiting for Company Man's brief/.test(r.reply), r.reply);
+check("voice brief: on-track text incl. Company Man review and brief waiting", /Company Man reviewed 1 idea: Zephyr garden irrigation planner \(go\)/.test(r.reply) && /\d+ promoted projects? waiting for Company Man's brief/.test(r.reply), r.reply);
 const sessTurns = one(`SELECT count(*) FROM conversation_turns WHERE session_id = ?`, r.sid);
 check("voice turns are recorded in the voice session (user + assistant)", sessTurns === 2, sessTurns);
 check("none of these voice answers called the model", llmCalls === 0, llmCalls);

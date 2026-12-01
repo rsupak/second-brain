@@ -1,6 +1,8 @@
 // Server-side voice answers for the bot integration (company-man branch). Deterministic: no model call, no APK change.
 // Hooked into POST /voice/turn before the general chat pipeline. Handles:
 //   "promote <idea> (to a project)"            -> POST /ideas/:id/promote logic, via 'voice'
+//   "promote <idea> as a new project"          -> same, createNew (when a same-named project exists)
+//   "link the idea <idea> to <project>"        -> same, linkProjectId
 //   "what did Company Man think of <idea>"     -> latest idea review
 //   "what came in from my bots"                -> GET /ideas/intake/recent (last 24 h)
 //   "where was I on <project>"                 -> GET /projects/context
@@ -14,7 +16,7 @@ import { resolveProject, projectContext } from "./project-updates.js";
 import { onTrackBriefing } from "./on-track.js";
 
 export type BotVoiceIntent =
-  | { kind: "promote"; query: string } | { kind: "review"; query: string } | { kind: "recent" }
+  | { kind: "promote"; query: string; createNew?: boolean; linkTo?: string } | { kind: "review"; query: string } | { kind: "recent" }
   | { kind: "project"; query: string } | { kind: "brief" };
 
 const LEAD = /^\s*(?:(?:hey|ok|okay)[\s,]+)?(?:(?:bailey|baily|bailee|bayley)[\s,.!]+)?(?:please[\s,]+)?(?:(?:can|could|would) you\s+)?/i;
@@ -23,10 +25,13 @@ const clean = (s: string) => s.trim().replace(/^["'“”]+|["'“”]+$/g, "").
 export function detectBotVoiceIntent(text: string): BotVoiceIntent | null {
   const t = text.replace(LEAD, "").trim().replace(/[\s?.!]+$/, "").replace(/\s+please$/i, "").trim();
   let m: RegExpMatchArray | null;
-  const SUFFIX = String.raw`\s+(?:to|as|into)\s+(?:a\s+)?(?:new\s+)?(?:project|team task|task)(?:\s+for the (?:dev(?:elopment)?\s+)?team)?`;
+  const SUFFIX = String.raw`\s+(?:to|as|into)\s+(?:a\s+)?(new\s+)?(?:project|team task|task)(?:\s+for the (?:dev(?:elopment)?\s+)?team)?`;
+  // Richard's answer to "link or new?": "link the idea X to (the) Y (project)" / "promote (the idea) X and link it to Y"
+  if ((m = t.match(/^(?:link\s+(?:the\s+|my\s+)?idea\s+(?:(?:called|about|named)\s+)?(.+?)|promote\s+(?:the\s+|my\s+)?(?:idea\s+)?(.+?)\s+and\s+link\s+it)\s+(?:to|with)\s+(?:the\s+)?(?:project\s+)?(.+?)(?:\s+project)?$/i)) && clean(m[1] ?? m[2] ?? "") && clean(m[3]!))
+    return { kind: "promote", query: clean(m[1] ?? m[2]!), linkTo: clean(m[3]!) };
   // "promote" needs the word "idea" or a "to a project" ending, so everyday uses of the word fall through to normal chat.
-  if ((m = t.match(new RegExp(String.raw`^promote\s+(?:the\s+|my\s+)?idea\s+(?:(?:called|about|named)\s+)?(.+?)(?:${SUFFIX})?$`, "i"))) && clean(m[1]!)) return { kind: "promote", query: clean(m[1]!) };
-  if ((m = t.match(new RegExp(String.raw`^promote\s+(?:the\s+|my\s+)?(.+?)${SUFFIX}$`, "i"))) && clean(m[1]!)) return { kind: "promote", query: clean(m[1]!) };
+  if ((m = t.match(new RegExp(String.raw`^promote\s+(?:the\s+|my\s+)?idea\s+(?:(?:called|about|named)\s+)?(.+?)(?:${SUFFIX})?$`, "i"))) && clean(m[1]!)) return { kind: "promote", query: clean(m[1]!), ...(m[2] ? { createNew: true } : {}) };
+  if ((m = t.match(new RegExp(String.raw`^promote\s+(?:the\s+|my\s+)?(.+?)${SUFFIX}$`, "i"))) && clean(m[1]!)) return { kind: "promote", query: clean(m[1]!), ...(m[2] ? { createNew: true } : {}) };
   if ((m = t.match(/^what (?:did|does) company\s?man (?:think|say) (?:of|about)\s+(?:the\s+)?(?:idea\s+)?(.+)$/i)) && clean(m[1]!)) return { kind: "review", query: clean(m[1]!) };
   if (/^(?:what(?:'s)?\s+(?:came|has come|new|ideas came)\s+in\s+from|any new ideas from|what(?:'s| is) new from)\s+(?:my\s+|the\s+)?bots(?:\s+today)?$/i.test(t)) return { kind: "recent" };
   if ((m = t.match(/^where (?:was|am|were) i (?:on|with)\s+(?:the\s+)?(.+?)(?:\s+project)?$/i)) && clean(m[1]!)) return { kind: "project", query: clean(m[1]!) };
@@ -57,8 +62,16 @@ export function answerBotVoice(db: Database.Database, intent: BotVoiceIntent, de
   switch (intent.kind) {
     case "promote": {
       const p = pickIdea(intent.query, "promote"); if (!p.idea) return p.reply!;
+      let linkProjectId: string | undefined;
+      if (intent.linkTo) {
+        const proj = resolveProject(db, intent.linkTo);
+        if (!proj) return `I couldn't find a project called ${intent.linkTo}, Richard. Nothing was promoted.`;
+        linkProjectId = proj.id;
+      }
       try {
-        const r = cm.promote(p.idea.id, { via: "voice", requestedBy: "richard" });
+        const r = cm.promote(p.idea.id, { via: "voice", requestedBy: "richard", ...(linkProjectId ? { linkProjectId } : {}), ...(intent.createNew ? { createNew: true } : {}) });
+        if (r.needsConfirmation)
+          return `I found an existing project called ${r.candidate.name}, Richard. Should I link ${p.idea.title} to it, or make a new project? Say "link the idea ${p.idea.title} to ${r.candidate.name}", or "promote ${p.idea.title} as a new project". Nothing was created yet.`;
         const v = cm.viewPromotion(r.promotion);
         return r.created
           ? `Done, Richard. ${p.idea.title} is now ${v.createdProject ? "a new project" : "part of the project"} ${v.project?.name ?? ""}, and Company Man has a task to write the project brief.`

@@ -16,12 +16,17 @@ Review
 - `GET /ideas/:id/reviews`.
 
 Promote
-- `POST /ideas/:id/promote` `{via: phone|voice|chat|bot, requestedBy?: "richard", projectId?, projectName?, externalKey?}`:
-  one promotion per idea. In one transaction: uses `projectId`, else the project the idea is already linked to, else an
-  existing project with `projectName` (or the idea's title) by case-insensitive name, else creates a `planned` project
-  (description = idea + latest Company Man note); sets `ideas.project_id` only where NULL; adds an open task
-  "Project brief for <project> (Company Man)" (source `promote`). 201 new; 200 with the existing promotion if the idea
-  was already promoted (any key or channel); 409 for a child idea or a key used for another idea; 404 unknown idea/project.
+- `POST /ideas/:id/promote` `{via: phone|voice|chat|bot, requestedBy?: "richard", linkProjectId?, createNew?, projectName?, externalKey?}`
+  (`projectId` is accepted as an alias of `linkProjectId`): one promotion per idea. In one transaction it uses
+  `linkProjectId` if given, else the project the idea is already linked to, else creates a `planned` project named
+  `projectName` or the idea title (description = idea + latest Company Man note). Richard's decision (Dec 1):
+  if a project with that name already exists it is NEVER auto-linked: the reply is **409**
+  `{needsConfirmation: true, created: false, candidateProject: {id, name, status, nextStep}, options: {link:
+  {linkProjectId}, createNew: {createNew: true}}}` and nothing is written. Re-send with `linkProjectId` or
+  `createNew: true` (a taken name then gets a numbered name, e.g. "Name (2)"). Sets `ideas.project_id` only where NULL;
+  adds an open task "Project brief for <project> (Company Man)" (source `promote`). 201 new; 200 with the existing
+  promotion if the idea was already promoted; 409 for a child idea or a key used for another idea; 404 unknown
+  idea/project; 400 for createNew together with linkProjectId.
 - `GET /promotions?needsBrief=1`: promotions whose brief task is still open (Company Man's to-do list).
 
 Status suggestions (bots suggest, Richard decides)
@@ -33,7 +38,8 @@ Status suggestions (bots suggest, Richard decides)
 
 Voice (server-side in `POST /voice/turn`, no model call, no APK change)
 - "promote the idea X" / "promote X to a project": promotes when the name matches one idea clearly; asks "which one?"
-  when ambiguous and does nothing; says so when not found.
+  when ambiguous and does nothing; says so when not found. If a same-named project exists it asks link-or-new and
+  creates nothing; Richard answers "link the idea X to <project>" or "promote X as a new project".
 - "what did Company Man think of X", "what came in from my bots", "where was I on <project>", "brief me".
 
 Briefing: `GET /briefing/on-track` now also lists pending status suggestions, promotions awaiting a brief, and reviews
